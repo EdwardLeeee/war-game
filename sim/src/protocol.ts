@@ -375,8 +375,13 @@ export const BuildingField = {
    * the units in view show them).
    */
   posted: 15,
+  /**
+   * The way an outpost faces (D-165, while `features.outpostFacing`): 0-15 as UnitField.facing (0 east, clockwise),
+   * `Rules.outpost.facings` of them used; everyone who sees it (or remembers it) sees it. 0 for every other building.
+   */
+  facing: 16,
 } as const;
-export const BUILDING_STRIDE = 16;
+export const BUILDING_STRIDE = 17;
 export const BuildingFlag = {
   /** Not visible now: this row is the player's memory of the last sighting (hp as last seen). */
   Remembered: 1,
@@ -853,6 +858,11 @@ export interface Features {
   outpostHide?: boolean;
   /** A main city takes `Rules.mainCityTough` of units' own attacks, siege stones in full (D-141). Absent: off, in full. */
   mainCityTough?: boolean;
+  /**
+   * Outposts face a way (D-165): BuildingField.facing, `build`'s `dir`, the `face` command, `Rules.outpost.facings`.
+   * Absent: they do not turn (facing 0, no `face`).
+   */
+  outpostFacing?: boolean;
 }
 
 export interface MapInfo {
@@ -909,7 +919,11 @@ export interface Rules {
    * they go for enemies within `reach` of the outpost (footprint to unit) and give up beyond
    * `chase`; holding, they chase whoever hits them up to `chase`.
    */
-  outpost?: { slots: number; reach: number; chase: number; poke?: number; ranged?: [number, number]; melee?: [number, number] };
+  /**
+   * `facings` (D-165, while `features.outpostFacing`): how many ways an outpost may face, 8 (BuildingField.facing even) or
+   * 4 (multiples of 4). Absent: outposts do not turn.
+   */
+  outpost?: { slots: number; reach: number; chase: number; poke?: number; ranged?: [number, number]; melee?: [number, number]; facings?: number };
   /** By TownSize (round 7). */
   towns?: TownInfo[];
   /**
@@ -985,8 +999,13 @@ export type CommandBody =
    */
   | { c: "formation"; u: number[]; loose: boolean; face?: number; ranks?: boolean }
   | { c: "gather"; u: number[]; node: number }
-  /** `u` may be empty: the simulation then sends the nearest free farmers (PROTOCOL.md 3.1). */
-  | { c: "build"; u: number[]; type: BuildingType; x: number; y: number }
+  /**
+   * `u` may be empty: the simulation then sends the nearest free farmers (PROTOCOL.md 3.1). `dir` (D-165, an outpost
+   * while `features.outpostFacing`): the way it faces, as BuildingField.facing; left out, the simulation picks it.
+   */
+  | { c: "build"; u: number[]; type: BuildingType; x: number; y: number; dir?: number }
+  /** D-165: an own outpost, going up or done, faces `dir` (as BuildingField.facing; `Rules.outpost.facings` of them). */
+  | { c: "face"; building: number; dir: number }
   | { c: "repair"; u: number[]; building: number }
   | { c: "train"; building: number; type: UnitType; n: number }
   | { c: "cancel_train"; building: number; index: number }
@@ -1050,6 +1069,7 @@ export const COMMAND_KINDS = [
   "formation",
   "gather",
   "build",
+  "face",
   "repair",
   "train",
   "cancel_train",

@@ -4,8 +4,8 @@
 // resource node and each town. Memory is simulation state: the AI decides from it.
 
 import { IDENTITY, footprintCentre } from "../frame.ts";
-import { Action, CELL_SHIFT, NEUTRAL, Order, PLAYER_COUNT, TOWN_STRIDE, TownField, TownFlag, TownState, UnitType } from "../protocol.ts";
-import { BUILDINGS, CANNON, PLUNDER_RECOVERY, REVEAL_CAST, TOWN_ONCE, TOWNS, townIncomePermille, UNITS } from "./rules.ts";
+import { Action, BuildingType, CELL_SHIFT, NEUTRAL, Order, PLAYER_COUNT, TOWN_STRIDE, TownField, TownFlag, TownState, UnitType } from "../protocol.ts";
+import { BUILDINGS, CANNON, OUTPOST_FACING, PLUNDER_RECOVERY, REVEAL_CAST, TOWN_ONCE, TOWNS, townIncomePermille, UNITS } from "./rules.ts";
 import type { World } from "./world.ts";
 import { alwaysSeen } from "./tutorial.ts";
 
@@ -129,7 +129,10 @@ export class Fog {
         const keepOld = oi < old.length && old[oi][0] === id ? old[oi++] : null;
         if (b.owner[s] === p) continue;
         if (footprintVisible(b.type[s], b.cellX[s], b.cellY[s])) {
-          next.push([id, b.owner[s], b.type[s], b.cellX[s], b.cellY[s], b.hp[s]]);
+          const m = [id, b.owner[s], b.type[s], b.cellX[s], b.cellY[s], b.hp[s]];
+          // D-165: an outpost is remembered facing as last seen (only while OUTPOST_FACING is on: else as before).
+          if (OUTPOST_FACING.on && b.type[s] === BuildingType.Outpost) m.push(b.facing[s]);
+          next.push(m);
         } else if (keepOld !== null) {
           next.push(keepOld);
         }

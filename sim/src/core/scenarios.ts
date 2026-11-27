@@ -9,7 +9,8 @@ import { FIXED_POSTS } from "./castle.ts";
 import { pushOut } from "./commands.ts";
 import { isTutorial, setupTutorial } from "./tutorial.ts";
 import { cellsAround, nearestWalkable } from "./paths.ts";
-import { BUILDINGS, GATE, KEEP, NO_CRYSTAL, OUTPOST, START, TOWNS, UNITS, WALLS } from "./rules.ts";
+import { autoFacing } from "./facing.ts";
+import { BUILDINGS, GATE, KEEP, NO_CRYSTAL, OUTPOST, OUTPOST_FACING, START, TOWNS, UNITS, WALLS } from "./rules.ts";
 import type { World } from "./world.ts";
 
 export type ScenarioKey = ScenarioName | "skirmish";
@@ -431,6 +432,14 @@ function perf(w: World, c: typeof PERF): void {
       const spot = freeSpot(w, post.size, at.x, at.y);
       outposts.push(w.addBuilding(0, BuildingType.Outpost, spot.x, spot.y, post.hp, 1000));
       outposts.push(w.addBuilding(1, BuildingType.Outpost, spot.y, spot.x, post.hp, 1000));
+      // D-165: each facing the way the ground gives it.
+      if (OUTPOST_FACING.on) {
+        for (const id of outposts.slice(-2)) {
+          const s = w.building(id);
+          const b = w.buildings.col;
+          b.facing[s] = autoFacing(w, b.owner[s], b.cellX[s], b.cellY[s], post.size);
+        }
+      }
     }
   }
   const both = (type: UnitType, x: number, y: number): number => {

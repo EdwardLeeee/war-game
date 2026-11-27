@@ -28,6 +28,7 @@ import { IDENTITY, footprintCentre, isReflection, toCanon } from "../frame.ts";
 import { checkPlacement } from "../placement.ts";
 import { type Economy, nodeOpen, shiftQueue } from "./economy.ts";
 import { clamp, DIR16_X, DIR16_Y, dir16, idiv, isqrt } from "./fixed.ts";
+import { autoFacing, validFacing } from "./facing.ts";
 import type { Fog } from "./fog.ts";
 import { nearestWalkable } from "./paths.ts";
 import {
@@ -41,6 +42,7 @@ import {
   MAGE_CAP,
   MARCH_ORDER,
   OUTPOST,
+  OUTPOST_FACING,
   OUTPOST_HIDE,
   QUEUE_MAX,
   rank,
@@ -279,6 +281,9 @@ export function applyCommand(ctx: CommandContext, cmd: Command): number {
       if (!info.requires.every((r) => hasFinished(w, p, r))) return Reject.NotAvailable;
       const placement = placeCheck(ctx, p, type, cmd.x, cmd.y);
       if (placement !== 0) return placement;
+      // D-165: the way an outpost faces, if given (other buildings' `dir` is left out, as before D-165).
+      const facing = type === BuildingType.Outpost && OUTPOST_FACING.on;
+      if (facing && cmd.dir !== undefined && !validFacing(cmd.dir)) return Reject.InvalidTarget;
       if (!afford(w, p, info.cost, 1)) return Reject.CannotAfford;
       if (auto) {
         farmers = pickBuilders(w, p, type, cmd.x, cmd.y);
@@ -288,6 +293,8 @@ export function applyCommand(ctx: CommandContext, cmd: Command): number {
       const id = w.addBuilding(p, type, cmd.x, cmd.y, 1, 0);
       // D-119 (OUTPOST_HIDE): a new outpost holds (its spearmen stay in).
       if (type === BuildingType.Outpost && OUTPOST_HIDE.on) w.buildings.col.flags[w.building(id)] |= BuildingFlag.Hold;
+      // D-165: given, or picked from the ground (core/facing.ts).
+      if (facing) w.buildings.col.facing[w.building(id)] = cmd.dir ?? autoFacing(w, p, cmd.x, cmd.y, info.size);
       if (!info.walkable) pushOut(w, cmd.x, cmd.y, info.size);
       placed(w, farmers, false);
       const u = w.units.col;
@@ -680,6 +687,17 @@ export function applyCommand(ctx: CommandContext, cmd: Command): number {
         out++;
       }
       return out > 0 ? 0 : Reject.NotAvailable;
+    }
+    case "face": {
+      // D-165: an own outpost, going up or done, faces another way; nothing else changes.
+      if (!OUTPOST.on || !OUTPOST_FACING.on) return Reject.NotAvailable;
+      const bs = Number.isInteger(cmd.building) ? w.building(cmd.building) : -1;
+      const b = w.buildings.col;
+      if (bs < 0 || b.type[bs] !== BuildingType.Outpost) return Reject.InvalidTarget;
+      if (b.owner[bs] !== p) return Reject.NotOwner;
+      if (!validFacing(cmd.dir)) return Reject.InvalidTarget;
+      b.facing[bs] = cmd.dir;
+      return 0;
     }
     case "outpost_mode": {
       if (!OUTPOST.on) return Reject.NotAvailable;
