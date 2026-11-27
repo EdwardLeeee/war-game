@@ -312,12 +312,12 @@ test("D-165 (ceo): the computer and the scripted player never read an outpost's 
   }
 });
 
-test("the BFS from home: 0 at home, 1 a step, unreached -1", () => {
+test("walking from home: 0 at home, 10 a straight step, unreached -1", () => {
   const g = emptyGame();
   const home = spawnCentre(IDENTITY, g.w.map.spawns[0]);
   const d = homeDistances(g.w, home.x, home.y);
   const n = g.w.size;
   assert.equal(d[home.y * n + home.x], 0);
-  assert.equal(d[home.y * n + home.x + 1], 1);
+  assert.equal(d[home.y * n + home.x + 1], 10);
   assert.ok(d.some((v) => v < 0), "rock is never reached");
 });

@@ -1,27 +1,38 @@
 // Which way an outpost faces (D-165, OUTPOST_FACING): picked from the ground when the player (or the AI) gives none.
-// Integer maths only (no atan2): grid steps, an integer BFS and dir16.
+// Integer maths only (no atan2): grid steps, integer walking distances and dir16.
 //
+// 0. A bridge or a ford within CROSS cells (Chebyshev) of the centre is the gap it keeps: it faces the nearest crossing
+//    cell, or turns its back on it when that cell is nearer its own main city on foot than the centre (the crossing
+//    behind it, toward home). Ties between crossing cells: the lower in the owner's frame.
 // 1. From the outpost's centre, each of the four lines through it (east-west, north-south and the two diagonals) is
 //    walked both ways until ground nobody walks (rock, water, a cliff, a castle wall, the map's edge), at most REACH
-//    cells, the three lines of the footprint parallel to it each (a lone rock does not close a line). A line whose
-//    three are closed both ways within REACH spans a gap; its width is the longest of the three (10 a straight step,
-//    14 a diagonal one).
+//    cells, the three lines of the footprint parallel to it each. A line whose centre one and NEED of the three in all
+//    are closed both ways within REACH spans a gap (a lone rock beside it does not); its width is the centre one's (10
+//    a straight step, 14 a diagonal one). Wider than WIDE cells is open ground (an outpost does not shut it). Tried
+//    against facing-check.ts (src/): the centre line's width with 2 of 3 closed fitted the narrow ways best (88%,
+//    against 83% for 3 of 3 and the longest of the three); WIDE 12 left no open ground taken for a gap.
 // 2. The narrowest gap gets the wall: the outpost faces across it, its doorway along the way through.
-// 3. Which of the two ways is out: the one farther from the owner's own main city by an integer BFS over the ground
-//    (DOOR cells out each way). On open ground (no line closed) it turns its back on its own main city.
+// 3. Which of the two ways is out: the one farther from the owner's own main city on foot (integer, 8 neighbours;
+//    DOOR cells out each way). On open ground (no line closed) it turns its back on its own main city.
 // Worked out in the owner's frame (frame.ts) and turned back, so on a mirrored map mirror-image outposts face
 // mirror-image ways; ties go to the lower canonical way (straight lines before diagonal ones).
 
 import { footprintCentre, type Frame, spawnCentre, stepOrder, toCanon } from "../frame.ts";
-import { walkableTerrain } from "../protocol.ts";
+import { crossingTerrain, walkableTerrain } from "../protocol.ts";
 import { DIR8_COST, DIR8_DX, DIR8_DY } from "./fixed.ts";
 import { OUTPOST_FACING } from "./rules.ts";
 import type { World } from "./world.ts";
 
+/** Cells (Chebyshev) from the centre within which a bridge or a ford is the gap the outpost keeps. */
+export const CROSS = 5;
 /** Cells a line is walked each way before it counts as open. */
 export const REACH = 10;
-/** Cells out of the centre each way at which the BFS distances from home are compared. */
+/** Cells out of the centre each way at which the walking distances from home are compared. */
 export const DOOR = 3;
+/** Of a line's three (the footprint's), how many must be closed both ways, the centre one among them. */
+export const NEED = 2;
+/** The widest gap that counts, in cells across the centre line (its own among them): wider is open ground. */
+export const WIDE = 12;
 
 /** Is facing `dir` one the rules allow (0-15, OUTPOST_FACING.dirs of them)? */
 export function validFacing(dir: unknown): boolean {
@@ -32,8 +43,8 @@ export function validFacing(dir: unknown): boolean {
 /** What `autoFacing` saw, for the measuring tool (tools, tests): each canonical line's width, closed or not. */
 export interface FacingWhy {
   facing: number;
-  /** "gap": across a closed line; "open": its back to home. */
-  kind: "gap" | "open";
+  /** "crossing": facing a bridge or ford (or its back to it); "gap": across a closed line; "open": its back to home. */
+  kind: "crossing" | "gap" | "open";
   /** By canonical line 0-3 (DIR8 index of one of its two ways): width (10 a straight cell), or -1 when open. */
   widths: number[];
   /** The canonical line the wall runs along (a gap), else -1. */
@@ -49,6 +60,34 @@ export function autoFacing(w: World, owner: number, x: number, y: number, size: 
   const n = w.size;
   const order = stepOrder(f);
   const c = footprintCentre(f, x, y, size);
+  const home = spawnCentre(f, w.map.spawns[owner]);
+  // 0. A crossing near by: the nearest cell (ties: lower canonical v, then u).
+  let cross = -1;
+  let crossD = 0;
+  let crossU = 0;
+  let crossV = 0;
+  for (let cy = Math.max(0, c.y - CROSS); cy <= Math.min(n - 1, c.y + CROSS); cy++) {
+    for (let cx = Math.max(0, c.x - CROSS); cx <= Math.min(n - 1, c.x + CROSS); cx++) {
+      if (!crossingTerrain(w.map.terrain[cy * n + cx])) continue;
+      const d = (cx - c.x) * (cx - c.x) + (cy - c.y) * (cy - c.y);
+      const q = toCanon(f, cx, cy);
+      if (cross < 0 || d < crossD || (d === crossD && (q.v < crossV || (q.v === crossV && q.u < crossU)))) {
+        cross = cy * n + cx;
+        crossD = d;
+        crossU = q.u;
+        crossV = q.v;
+      }
+    }
+  }
+  if (cross >= 0) {
+    const dist = homeDistances(w, home.x, home.y);
+    const kx = cross % n;
+    const ky = (cross - kx) / n;
+    const behind = dist[cross] >= 0 && dist[c.y * n + c.x] >= 0 && dist[cross] < dist[c.y * n + c.x];
+    const facing = behind ? awayFrom(f, c.x - kx, c.y - ky) : awayFrom(f, kx - c.x, ky - c.y);
+    if (why !== undefined) Object.assign(why, { facing, kind: "crossing", widths: [-1, -1, -1, -1], line: -1 });
+    return facing;
+  }
   const blocked = (cx: number, cy: number) => cx < 0 || cy < 0 || cx >= n || cy >= n || !walkableTerrain(w.map.terrain[cy * n + cx]);
   // A line's walk from (sx, sy) along real DIR8 way d: cells walked, and whether it met ground nobody walks.
   const walk = (sx: number, sy: number, d: number) => {
@@ -65,21 +104,24 @@ export function autoFacing(w: World, owner: number, x: number, y: number, size: 
     const d2 = order[a + 4];
     const across = order[(a + 2) % 8];
     let width = 0;
-    let closed = true;
-    for (let o = -1; o <= 1 && closed; o++) {
+    let shut = 0;
+    let centre = false;
+    for (let o = -1; o <= 1; o++) {
       const sx = c.x + DIR8_DX[across] * o;
       const sy = c.y + DIR8_DY[across] * o;
       const p = walk(sx, sy, d1);
       const q = walk(sx, sy, d2);
-      if (!p.closed || !q.closed) closed = false;
-      width = Math.max(width, (p.cells + q.cells) * DIR8_COST[d1]);
+      if (p.closed && q.closed) {
+        shut++;
+        if (o === 0) centre = true;
+      }
+      if (o === 0) width = (p.cells + q.cells) * DIR8_COST[d1];
     }
-    if (!closed) continue;
+    if (!centre || shut < NEED || width > WIDE * DIR8_COST[d1] - DIR8_COST[d1]) continue;
     widths[a] = width;
     if (best < 0 || width < widths[best]) best = a;
   }
   // The two ways across the wall (canonical), the doorway's way: the one farther from home is out.
-  const home = spawnCentre(f, w.map.spawns[owner]);
   let facing: number;
   if (best >= 0) {
     const outA = order[(best + 2) % 8];
@@ -130,28 +172,40 @@ export function awayFrom(f: Frame, dx: number, dy: number): number {
   return stepOrder(f)[i] * 2;
 }
 
-/** Walking distance (4 neighbours, 1 a cell) over the ground from (hx, hy) to every cell; -1 where none. */
+/**
+ * Walking distance over the ground from (hx, hy) to every cell, -1 where none: 8 neighbours, 10 a straight step and 14 a
+ * diagonal one, no diagonal step past ground nobody walks (Dial's buckets: integers only, the same on every engine).
+ */
 export function homeDistances(w: World, hx: number, hy: number): Int32Array {
   const n = w.size;
+  const t = w.map.terrain;
   const dist = new Int32Array(n * n).fill(-1);
-  const queue = new Int32Array(n * n);
-  let head = 0;
-  let tail = 0;
+  const open = (x: number, y: number) => x >= 0 && y >= 0 && x < n && y < n && walkableTerrain(t[y * n + x]);
+  const ring: number[][] = [];
+  for (let k = 0; k < 15; k++) ring.push([]);
   const start = hy * n + hx;
   dist[start] = 0;
-  queue[tail++] = start;
-  while (head < tail) {
-    const i = queue[head++];
-    const x = i % n;
-    const y = (i - x) / n;
-    for (let k = 0; k < 8; k += 2) {
-      const nx = x + DIR8_DX[k];
-      const ny = y + DIR8_DY[k];
-      if (nx < 0 || ny < 0 || nx >= n || ny >= n) continue;
-      const j = ny * n + nx;
-      if (dist[j] >= 0 || !walkableTerrain(w.map.terrain[j])) continue;
-      dist[j] = dist[i] + 1;
-      queue[tail++] = j;
+  ring[0].push(start);
+  let pending = 1;
+  for (let d = 0; pending > 0; d++) {
+    const bucket = ring[d % 15];
+    while (bucket.length > 0) {
+      const i = bucket.pop()!;
+      pending--;
+      if (dist[i] !== d) continue;
+      const x = i % n;
+      const y = (i - x) / n;
+      for (let k = 0; k < 8; k++) {
+        const nx = x + DIR8_DX[k];
+        const ny = y + DIR8_DY[k];
+        if (!open(nx, ny) || ((k & 1) === 1 && (!open(nx, y) || !open(x, ny)))) continue;
+        const nd = d + DIR8_COST[k];
+        const j = ny * n + nx;
+        if (dist[j] >= 0 && dist[j] <= nd) continue;
+        dist[j] = nd;
+        ring[nd % 15].push(j);
+        pending++;
+      }
     }
   }
   return dist;
