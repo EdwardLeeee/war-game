@@ -330,6 +330,8 @@ export function buildView(game: Game, player: number | null, info?: RunnerInfo):
     // D-119 (OUTPOST_HIDE): the spearmen in an outpost stand on top of it on the screen, so everyone who
     // sees it learns how many (ceo 2026-11-04); a tower's and a main city's stay its owner's.
     if (OUTPOST_HIDE.on && b.type[s] === BuildingType.Outpost) row[BuildingField.soldiers] = b.soldiers[s];
+    // D-165: the way an outpost faces, for everyone who sees it.
+    if (b.type[s] === BuildingType.Outpost) row[BuildingField.facing] = b.facing[s];
     rows.push(row);
   }
   if (player !== null) {
@@ -346,6 +348,8 @@ export function buildView(game: Game, player: number | null, info?: RunnerInfo):
       row[BuildingField.rallyX] = -1;
       row[BuildingField.rallyY] = -1;
       row[BuildingField.flags] = BuildingFlag.Remembered;
+      // D-165: a remembered outpost faces as last seen.
+      row[BuildingField.facing] = m[6] ?? 0;
       rows.push(row);
     }
   }

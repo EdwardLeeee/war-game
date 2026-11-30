@@ -37,7 +37,7 @@ test("the rules: 3 x 3, 1500 hp, 90 wood, 9 spearmen, strikes x2; Rules says so"
   assert.deepEqual([OUT.size, OUT.hp, OUT.cost.wood, OUTPOST.slots, OUTPOST_HIDE.poke], [3, 1500, 90, 9, 2]);
   const r = rules();
   assert.equal(r.buildings[BuildingType.Outpost].size, 3);
-  assert.deepEqual(r.outpost, { slots: 9, reach: OUTPOST.reach, chase: OUTPOST.chase, poke: 2, ranged: [1, 5], melee: [1, 3] });
+  assert.deepEqual(r.outpost, { slots: 9, reach: OUTPOST.reach, chase: OUTPOST.chase, poke: 2, ranged: [1, 5], melee: [1, 3], facings: 8 });
   assert.equal(r.features.outpostHide, true);
 });
 
