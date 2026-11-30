@@ -1280,13 +1280,26 @@ export class SelectionInfo {
         seats(hideSeats, inside.kinds, holds);
         const groups = this.host.buildingSeats(id).groups;
         const key = groups.map((g) => `${g.group}:${g.ids.join(".")}`).join(",");
-        if (hideGroups.dataset.key !== key) {
-          hideGroups.dataset.key = key;
+        // Soldiers on their way and no 召回 yet: its line kept for them, unseen (D-155; #585's run: their coming in made the
+        // row 48 px taller and the panel grew upward, its queue moving under 取消訓練's finger). Comes with 叫…躲進來 (in
+        // the row pinned at the foot, which does not move), not as they arrive.
+        const keep = groups.length === 0 && coming > 0;
+        const groupsKey = `${key}${keep ? "|keep" : ""}`;
+        if (hideGroups.dataset.key !== groupsKey) {
+          hideGroups.dataset.key = groupsKey;
           hideGroups.replaceChildren();
           for (const g of groups) {
             const name = g.group === null ? `沒編隊的 ${g.ids.length} 名` : `編隊 ${g.group + 1} 的 ${g.ids.length} 名`;
             el("span", hideGroups, "keep-group-name", name);
             button(hideGroups, "召回", "", () => this.host.buildingRecall(id, g.ids), "chip secondary").setAttribute("aria-label", `${name}召回`);
+          }
+          if (keep) {
+            const held = el("span", hideGroups, "keep-group-held");
+            held.setAttribute("aria-hidden", "true");
+            el("span", held, "keep-group-name", `沒編隊的 ${coming} 名`);
+            const b = button(held, "召回", "", () => {}, "chip secondary");
+            b.disabled = true;
+            b.tabIndex = -1;
           }
         }
         out.disabled = n === 0;

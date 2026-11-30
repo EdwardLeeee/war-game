@@ -83,6 +83,8 @@ for (let k = 1; k <= PARTS; k++) {
     for (const depot of ["伐木場", "礦場", "糧倉"]) {
       if (r.pressedList.some((p) => p.scene === depot)) expect(r.layoutSeen.some((l) => l.startsWith(`${depot}：＋ 旁邊是收起`)), `${depot}: ＋ beside 收起 measured`).toBe(true);
     }
+    // Soldiers coming in (ceo 2026-12-01): 主城's buttons where they were.
+    if (r.pressedList.some((p) => p.scene === "主城")) expect(r.layoutSeen.some((l) => l.startsWith("主城：兵走進來時，面板的按鈕都沒有動")), "主城: nothing moved as soldiers came in").toBe(true);
     // R28-04 A (ceo 2026-11-30): 市場's note going does not move 買／賣.
     if (r.pressedList.some((p) => p.scene === "市場")) expect(r.layoutSeen.some((l) => l.startsWith("市場：說明收掉前後")), "市場: 買／賣 not moved as the note went").toBe(true);
     if (r.pressedList.some((p) => p.label === "收起選取資訊")) expect(r.layoutSeen.some((l) => l.includes("收起時「展開」在 ✕ 左邊")), "folded: 展開 beside ✕ measured").toBe(true);

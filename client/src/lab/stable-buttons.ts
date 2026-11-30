@@ -205,6 +205,8 @@ function writeLines(detail?: StepRecord): void {
 }
 
 let stepNo = 0;
+/** The part this page runs (?part=k), 0 for all: on the line, so the runner knows the page runs it. */
+let partNo = 0;
 let seq = 0;
 let planned = 0;
 const counts = { movedCount: 0, pressedPx: 0, miss: 0, bad: 0, scenesMissed: 0, covered: 0, layout: 0 };
@@ -215,6 +217,7 @@ function setLine(next: Next | null, done = false): void {
   for (const k of results.knownSeen) most.set(`${k.r28} ${k.scene}/${norm(k.tapped)} ${k.key}`, Math.max(most.get(`${k.r28} ${k.scene}/${norm(k.tapped)} ${k.key}`) ?? 0, k.px));
   const known = [...most].map(([what, px]) => ({ what, px }));
   results.line = {
+    part: partNo,
     step: stepNo,
     total: Math.max(planned, stepNo),
     next,
@@ -317,6 +320,15 @@ function outline(root: Element): string[] {
   return out;
 }
 const panelsNow = () => [...document.querySelectorAll(".sel-info, .sel-bar, .dialog-card")].filter(visible);
+/** The panel's rows (its own, and what scrolls'), each its class and height: what came, went or grew. */
+function panelRows(): string {
+  const frame = [...document.querySelectorAll<HTMLElement>(".sel-info")].find(visible);
+  if (frame === undefined) return "-";
+  const row = (e: Element) => `${e.className.toString().split(" ")[0] ?? e.tagName} ${Math.round(e.getBoundingClientRect().height)}`;
+  const body = frame.querySelector(":scope > .sel-body");
+  const own = [...frame.children].filter(visible).map((e) => (e === body ? `body ${Math.round(e.getBoundingClientRect().height)} [${[...e.children].filter(visible).map(row).join(", ")}]` : row(e)));
+  return own.join(" | ");
+}
 
 /** Two outlines' differences, at most 12 lines of each ("-" then, "+" now: both, or a long "then" hid "now"). */
 function outlineDiff(a: string[], b: string[]): string[] {
@@ -328,6 +340,7 @@ function outlineDiff(a: string[], b: string[]): string[] {
 function watch(step: number, tapped: string, tappedKey: string): { stop: () => { moved: Move[]; pressed: number; otherScreen: boolean; why: string[]; gaps: number[] } } {
   const base = placesNow();
   const baseOutline = panelsNow().flatMap(outline);
+  const baseRows = panelRows();
   let why: string[] = [];
   const ctx0 = context();
   let ctxChanged = false;
@@ -358,7 +371,7 @@ function watch(step: number, tapped: string, tappedKey: string): { stop: () => {
         if (v <= MOVE_PX) continue;
         const w = worst.get(`${kind}|${k}`);
         const judged = a.button && kind !== "size" && !other;
-        if (judged && why.length === 0) why = outlineDiff(baseOutline, panelsNow().flatMap(outline));
+        if (judged && why.length === 0) why = [...outlineDiff(baseOutline, panelsNow().flatMap(outline)), `rows then: ${baseRows}`, `rows now: ${panelRows()}`];
         // A judged move is kept over a bigger one on another screen.
         if (w === undefined || (judged && !w.judged) || (judged === w.judged && v > Math.max(Math.abs(w.dx), Math.abs(w.dy)))) worst.set(`${kind}|${k}`, { step, tapped, key: k, kind, dx: d.dx, dy: d.dy, judged, ...(other ? { otherScreen: true } : {}) });
       }
@@ -1085,6 +1098,49 @@ async function checkMarketNote(scene: Scene): Promise<void> {
   if ((await scene.enter()) && (await settle(), !marketNote())) layoutBad(scene.name, "note-again", "說明清掉以後再打開，說明沒有回來");
 }
 
+/**
+ * Soldiers called in (叫…躲進來, as its button does) and coming in (ceo 2026-12-01: every time, not once in three): the
+ * panel's buttons where they were once the call is made, as they arrive (召回's line comes then: kept for them before).
+ */
+async function checkArrival(scene: Scene): Promise<void> {
+  const building = hook().selection().building;
+  if (building === null) return;
+  const count = () => [...document.querySelectorAll(".sel-info .seat-row .garrison-count")].find(visible)?.textContent ?? "";
+  const places = () => {
+    const m = new Map<string, DOMRect>();
+    for (const b of document.querySelectorAll<HTMLElement>(".sel-info button")) if (visible(b) && !/召回$/.test(labelOf(b))) m.set(norm(labelOf(b)), b.getBoundingClientRect());
+    // The panel itself: grown upward, what is over the row that grew (the queue, its 取消) moves, buttons there or not.
+    const frame = [...document.querySelectorAll<HTMLElement>(".sel-info")].find(visible);
+    if (frame !== undefined) {
+      const r = frame.getBoundingClientRect();
+      m.set("（面板頂端）", r);
+      m.set("（面板高度）", new DOMRect(0, r.height, 0, 0));
+    }
+    return m;
+  };
+  const ranged = Number(Object.entries(UNIT_NAME).find(([, n]) => n === "遠程兵")?.[0] ?? -1);
+  for (let i = 0; i < 2; i++) hook().callToHide(building, ranged);
+  await settle();
+  if (!/正過來/.test(count())) {
+    layoutSeen(scene.name, "arrival", `沒有兵走過來（${count()}），沒量到兵走進來時`);
+    return;
+  }
+  const before = places();
+  const t0 = performance.now();
+  while (/正過來/.test(count()) && performance.now() - t0 < 30_000) await frame();
+  await settle();
+  const after = places();
+  const moved = [...before].filter(([k]) => after.has(k)).map(([k, a]) => ({ k, d: Math.max(Math.abs((after.get(k)?.x ?? 0) - a.x), Math.abs((after.get(k)?.y ?? 0) - a.y)) })).filter((m) => m.d > MOVE_PX);
+  if (/正過來/.test(count())) layoutBad(scene.name, "arrival", `30 秒後兵還沒走進來（${count()}）`);
+  else if (moved.length === 0) layoutSeen(scene.name, "arrival", "兵走進來時，面板的按鈕都沒有動");
+  else layoutBad(scene.name, "arrival", `兵走進來時 ${moved.map((m) => `「${m.k}」移了 ${px(m.d)} px`).join("、")}`);
+  // Out again (全部離開's order): the screen's own steps from where they started.
+  hook().send({ c: "leave", building });
+  const t1 = performance.now();
+  while (!/^0\//.test(count()) && performance.now() - t1 < 15_000) await frame();
+  await settle();
+}
+
 /** At the end: what should have been measured and was not (a depot without ＋ beside 收起, 收起 pressed with the folded pair never seen). */
 function checkColumnMeasured(): void {
   for (const scene of entered) {
@@ -1106,6 +1162,7 @@ async function runScene(scene: Scene): Promise<void> {
   }
   entered.add(scene.name);
   if (scene.name === "市場") await checkMarketNote(scene);
+  if (scene.name === "主城" || scene.name === "箭塔") await checkArrival(scene);
   const done = new Set<string>();
   for (let guard = 0; guard < 200; guard++) {
     if (!scene.holds() && !(await scene.enter())) {
@@ -1118,7 +1175,8 @@ async function runScene(scene: Scene): Promise<void> {
     const now = buttonsIn(scene);
     const next = [...now].find(([k]) => !done.has(k));
     if (next === undefined) return;
-    const [key, el] = next;
+    const [key, first] = next;
+    let el = first;
     done.add(key);
     const label = labelOf(el);
     const skip = NOT_TAPPED.find((n) => n.re.test(label) && (n.scene === undefined || n.scene === scene.name));
@@ -1139,6 +1197,15 @@ async function runScene(scene: Scene): Promise<void> {
         el.scrollIntoView({ block: "nearest" });
         await settle();
       }
+    }
+    // Built anew meanwhile (#585's CI: 召回's line as soldiers came in): the same button, found again.
+    if (!el.isConnected) {
+      const again = buttonsIn(scene).get(key);
+      if (again === undefined) {
+        done.delete(key);
+        continue;
+      }
+      el = again;
     }
     const r = el.getBoundingClientRect();
     const x = r.x + r.width / 2;
@@ -1250,10 +1317,13 @@ export async function runStableButtons(): Promise<void> {
   for (let i = 0; i < 1200 && window.__proto?.ready !== true; i++) await sleep(50);
   for (let i = 0; i < 200 && (window.__proto?.game?.header().tick ?? 0) < 5; i++) await sleep(50);
   hook().stock({ food: 99999, wood: 99999, gold: 99999, crystal: 999 });
-  // ?part=k/m (Playwright's tests, in parts): every m-th screen from the k-th, so that each is a short test. The app: all.
-  const part = /^([0-9]+)\/([0-9]+)$/.exec(new URLSearchParams(location.search).get("part") ?? "");
+  // ?part=k/m or ?part=k (of 4): every m-th screen from the k-th, each part its own game from 開始 (this page's load),
+  // what it needs set up by its screens. Playwright's tests and the app (mobile 2026-12-01, #598: a run in four) alike.
+  const part = /^([0-9]+)(?:\/([0-9]+))?$/.exec(new URLSearchParams(location.search).get("part") ?? "");
+  const parts = part === null ? 1 : Number(part[2] ?? "4");
+  partNo = part === null ? 0 : Number(part[1]);
   const all = scenes();
-  const list = part === null ? all : all.filter((_, i) => i % Number(part[2]) === Number(part[1]) - 1);
+  const list = part === null ? all : all.filter((_, i) => i % parts === partNo - 1);
   planned = list.length;
   for (const s of list) await runScene(s);
   await calm();
