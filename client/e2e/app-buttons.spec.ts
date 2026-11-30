@@ -83,6 +83,8 @@ for (let k = 1; k <= PARTS; k++) {
     for (const depot of ["伐木場", "礦場", "糧倉"]) {
       if (r.pressedList.some((p) => p.scene === depot)) expect(r.layoutSeen.some((l) => l.startsWith(`${depot}：＋ 旁邊是收起`)), `${depot}: ＋ beside 收起 measured`).toBe(true);
     }
+    // R28-04 A (ceo 2026-11-30): 市場's note going does not move 買／賣.
+    if (r.pressedList.some((p) => p.scene === "市場")) expect(r.layoutSeen.some((l) => l.startsWith("市場：說明收掉前後")), "市場: 買／賣 not moved as the note went").toBe(true);
     if (r.pressedList.some((p) => p.label === "收起選取資訊")) expect(r.layoutSeen.some((l) => l.includes("收起時「展開」在 ✕ 左邊")), "folded: 展開 beside ✕ measured").toBe(true);
     // 軍團畫面's − and + (what the user saw jump), each kind's, where this part has it.
     if (r.pressedList.some((p) => p.scene === "軍團")) expect(r.pressedList.filter((p) => p.scene === "軍團" && /^(多要|少要) 1 名/.test(p.label)).length, "軍團畫面's − and +").toBeGreaterThanOrEqual(6);

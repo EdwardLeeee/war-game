@@ -557,6 +557,11 @@
   margin-top: 4px;
 }
 
+/* The training queue emptied while its panel is up (panels.ts queueHeld): its line kept, what is under it not moving. */
+:root[data-ui="r6"] .sel-info .sel-queue.held {
+  min-height: 44px;
+}
+
 :root[data-ui="r6"] .sel-info .chip.b {
   padding: 0 10px;
   font-size: 12px;
@@ -745,7 +750,7 @@
 
 :root[data-ui="r6"] .sel-info .market-note {
   flex-basis: 100%;
-  margin: 0;
+  margin: 6px 0 0;
   font-size: 11px;
   line-height: 15px;
   opacity: 1;

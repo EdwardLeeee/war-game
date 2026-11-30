@@ -67,7 +67,7 @@ test("原型：說明照舊（沒有進駐那行、剋怕自己一行）", async
   await expect(panel(page).locator(".sel-counters")).toHaveCount(1);
 });
 
-test("正式介面的市場（R14-03）：買賣糧、買賣木四顆在同一列，說明在下面", async ({ page }) => {
+test("正式介面的市場（R14-03）：買賣糧、買賣木四顆在同一列，釘在面板最下面，說明在它上面（R28-04 A，ceo 2026-11-30）", async ({ page }) => {
   await start(page, "market=1");
   const market = (await page.evaluate(() => window.__proto?.game?.buildings() ?? [])).find((b) => b.type === 15);
   if (market === undefined) throw new Error("no market");
@@ -78,7 +78,10 @@ test("正式介面的市場（R14-03）：買賣糧、買賣木四顆在同一�
   expect(new Set(tops).size, `the four on one line: ${tops}`).toBe(1);
   const note = await panel(page).locator(".market-note").boundingBox();
   const first = await buttons.first().boundingBox();
-  if (note !== null && first !== null) expect(note.y).toBeGreaterThan(first.y + first.height - 1);
+  if (note === null || first === null) throw new Error("no note or no button");
+  expect(note.y + note.height, "the note over the four").toBeLessThanOrEqual(first.y + 1);
+  // Pinned at the panel's foot with the rows pressed again and again (beside 收起, not ✕: R28-03 B).
+  await expect(panel(page).locator(":scope > .sel-pinned .market")).toHaveCount(1);
   for (const b of await buttons.all()) expect((await b.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
 });
 

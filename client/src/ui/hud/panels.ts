@@ -539,6 +539,8 @@ export class SelectionInfo {
   private readonly more: HTMLElement | null;
   private readonly foot: HTMLElement | null;
   private readonly down: HTMLButtonElement | null;
+  /** The building whose training queue has shown since it was selected: emptied, its line keeps its height (D-155). */
+  private queueHeld: number | null = null;
 
   /** The fade and the ⌄ while the body has more under its foot, scrolled to its end none (ceo 2026-11-07). */
   private showMore(): void {
@@ -595,6 +597,8 @@ export class SelectionInfo {
     const key = this.keyFor(view);
     const barMode = this.bar !== null && (key.startsWith("u:") || key.startsWith("g:") || key.startsWith("i:unit:"));
     if (key !== this.key) {
+      // Another selection: a queue line kept for the one before is not kept any more.
+      if (this.queueHeld !== null && !key.startsWith(`b:${this.queueHeld}:`)) this.queueHeld = null;
       this.key = key;
       this.updaters = [];
       this.frame.replaceChildren(this.el);
@@ -1190,6 +1194,12 @@ export class SelectionInfo {
     const queue = own ? el("div", this.el, "sel-queue") : null;
     const queueLength = b0[o0 + B.queueLength];
     const packed = b0[o0 + B.queuePacked];
+    if (queue !== null) {
+      if (queueLength > 0 || [...this.host.pending().trains(id)].length > 0) this.queueHeld = id;
+      // Emptied while it is up (its last 取消 tapped): the line keeps its height, or in a body that scrolls what is under it
+      // moved up 44 px (D-155; #585's run: 主城's 沒編隊的 N 名召回 after 取消訓練 ×10). Selected anew, none.
+      else if (this.queueHeld === id) queue.classList.add("held");
+    }
     // 躲進建築 (round 7, D-061): how many soldiers hide in our main city or arrow tower, and 全部出來;
     // ＋遠程／＋法師 call one more in from here (D-080).
     const holds = own ? holdsOf(view.rules, type) : 0;
@@ -1224,7 +1234,7 @@ export class SelectionInfo {
     // 哨所 (D-080): how many spearmen stand guard, ＋槍兵, 全部離開; then 攻擊／堅守 and what the one on means.
     const outpost = own && type === BuildingType.Outpost && outpostSlots(view.rules) > 0 ? this.outpostRows(id) : null;
     // 市場 (D-101): our finished market's 買／賣 (the key above rebuilds the panel when it is finished).
-    const market = own && type === BuildingType.Market && b0[o0 + B.progress] >= 1000 && marketOn(view.rules) ? this.marketRows(view) : null;
+    const market = own && type === BuildingType.Market && b0[o0 + B.progress] >= 1000 && marketOn(view.rules) ? this.marketRows(view, pressed) : null;
     let headBar: ((f: number) => void) | null = null;
     if (queue !== null) {
       for (let i = 0; i < Math.min(queueLength, 7); i++) {
@@ -1381,9 +1391,14 @@ export class SelectionInfo {
    * lot, at once: ceo 2026-10-24), greyed with why when it cannot; how prices move under them the
    * first time only. Returns the update: the prices move with every trade, so the buttons stay and their lines change.
    */
-  private marketRows(view: GameView): () => void {
+  private marketRows(view: GameView, pressed: HTMLElement[]): () => void {
     const m = marketRules(view.rules);
+    // How prices move, in what scrolls; the 買／賣 under it, pinned at the panel's foot with the rows pressed again and
+    // again (R28-04 A, ceo 2026-11-30, as D-155 and R28-03 B: 收起 beside them, not ✕; the note going, once seen, from a
+    // panel built anew does not move them: under it they dropped two lines).
+    const noteAt = el("div", this.el, "market-note-at");
     const box = el("div", this.el, "market");
+    pressed.push(box);
     box.setAttribute("role", "group");
     box.setAttribute("aria-label", "市場");
     // How prices move: until this device's player has seen it (the user, on the draft: so that the panel stays short),
@@ -1408,7 +1423,7 @@ export class SelectionInfo {
       const sell = button(row, `賣 ${m.lot} ${word}`, " ", trade(false), "secondary market-sell");
       return { r, word, buy, sell };
     });
-    const note = unseen ? el("p", box, "market-note", `每按一下買或賣 ${m.lot}。買了會變貴、賣了會變便宜，之後慢慢回到 ${m.start} 金。`) : null;
+    const note = unseen ? el("p", noteAt, "market-note", `每按一下買或賣 ${m.lot}。買了會變貴、賣了會變便宜，之後慢慢回到 ${m.start} 金。`) : null;
     const sub = (b: HTMLButtonElement, text: string) => {
       const span = b.querySelector(".sub") as HTMLElement;
       if (span.textContent !== text) span.textContent = text;

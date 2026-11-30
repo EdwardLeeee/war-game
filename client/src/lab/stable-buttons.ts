@@ -25,6 +25,8 @@
 import { adjustRatio, type Ratio } from "../ui/hud/economy-ratio.ts";
 import { VILLAGER_MAX, VILLAGER_STEP } from "../game/auto-army.ts";
 import { MOCK_RULES } from "../mock/mock-port.ts";
+import { UNIT_NAME } from "../ui/hud/names.ts";
+import { MARKET_HINT_KEY, saveHintSeen } from "../hint-pref.ts";
 
 /** What the runner taps next: `times` taps `gap` ms apart at (x, y). */
 interface Next {
@@ -316,11 +318,11 @@ function outline(root: Element): string[] {
 }
 const panelsNow = () => [...document.querySelectorAll(".sel-info, .sel-bar, .dialog-card")].filter(visible);
 
-/** Two outlines' differences, at most 24 lines ("-" then, "+" now). */
+/** Two outlines' differences, at most 12 lines of each ("-" then, "+" now: both, or a long "then" hid "now"). */
 function outlineDiff(a: string[], b: string[]): string[] {
   const sa = new Set(a);
   const sb = new Set(b);
-  return [...a.filter((l) => !sb.has(l)).map((l) => `- ${l}`), ...b.filter((l) => !sa.has(l)).map((l) => `+ ${l}`)].slice(0, 24);
+  return [...a.filter((l) => !sb.has(l)).map((l) => `- ${l}`).slice(0, 12), ...b.filter((l) => !sa.has(l)).map((l) => `+ ${l}`).slice(0, 12)];
 }
 
 function watch(step: number, tapped: string, tappedKey: string): { stop: () => { moved: Move[]; pressed: number; otherScreen: boolean; why: string[]; gaps: number[] } } {
@@ -482,20 +484,43 @@ function reactionFor(label: string, el: HTMLElement): Reaction | string {
     );
   }
   if (/^訓練/.test(label)) {
-    // The longest the queue got while tapped: the fake world trains one in 3 s, so the first may be out by the end.
-    const queue = () => document.querySelectorAll('.sel-info .queue-item[aria-label^="取消訓練"]').length;
+    // Each tap one more for the queue, or the queue full then (訓練佇列已滿): none lost, at any pace. The queue as the
+    // world has it: those in it and those sent, not in it yet (等待中). Those trained meanwhile count: at the app's pace
+    // (1.2 s a tap, the fake world training one in 3 s at 20 ticks a second) the queue may never hold 5 at once (mobile
+    // 2026-11-30, step 91: 4 at most; here at 0.15 s a tap it does). Its own auto-training may add more: not fewer.
+    const queued = () => document.querySelectorAll(".sel-info .sel-queue .queue-item").length;
+    // In it (sent ones not counted: one sent to a full queue shows, waiting, till it is refused).
+    const inIt = () => document.querySelectorAll('.sel-info .queue-item[aria-label^="取消訓練"]').length;
+    let mostIn = 0;
+    const type = Number(Object.entries(UNIT_NAME).find(([, name]) => name !== "" && label.startsWith(`訓練${name}`))?.[0] ?? -1);
+    const trained = () => hook().units().filter((u) => u.owner === hook().me() && u.type === type).length;
     let most = 0;
     let timer = 0;
+    let q0 = 0;
+    let t0 = 0;
     return exact(
       () => {
-        most = queue();
-        timer = window.setInterval(() => (most = Math.max(most, queue())), 20);
-        return most;
+        q0 = queued();
+        t0 = trained();
+        most = q0;
+        mostIn = inIt();
+        timer = window.setInterval(() => {
+          most = Math.max(most, queued());
+          mostIn = Math.max(mostIn, inIt());
+        }, 20);
+        return q0;
       },
-      (b, n) => {
+      (_b, n) => {
         clearInterval(timer);
-        const want = Math.min((b as number) + n, MOCK_RULES.queueMax);
-        return most === want ? "" : `佇列：${String(b)} 個按 ${n} 下最多應該到 ${want} 個，最多看到 ${most}`;
+        const inQueue = queued() - q0;
+        const made = trained() - t0;
+        const taken = inQueue + made;
+        const max = MOCK_RULES.queueMax;
+        if (type < 0) return `不知道「${label}」訓練哪一種兵`;
+        if (mostIn > max) return `佇列：最多看到 ${mostIn} 個，超過上限 ${max}`;
+        if (most < max && taken < n) return `佇列：${q0} 個按 ${n} 下，佇列沒滿過（最多 ${most} 個，含等待中），卻只收了 ${taken} 下（佇列多了 ${inQueue}、練好 ${made}）`;
+        if (taken < Math.min(n, max - q0)) return `佇列：${q0} 個按 ${n} 下，只收了 ${taken} 下（佇列多了 ${inQueue}、練好 ${made}），還沒滿就不收`;
+        return "";
       },
     );
   }
@@ -1019,6 +1044,47 @@ function checkColumn(scene: string): void {
   }
 }
 
+/** 市場's 買／賣 (the words before 「，」: their prices are in the rest), where they are. */
+function marketPlaces(): Map<string, DOMRect> {
+  const out = new Map<string, DOMRect>();
+  for (const b of document.querySelectorAll<HTMLElement>(".sel-info button")) {
+    const l = labelOf(b);
+    if (visible(b) && /^(買|賣) \d+ /.test(l)) out.set(l.split("，")[0] ?? l, b.getBoundingClientRect());
+  }
+  return out;
+}
+const marketNote = () => [...document.querySelectorAll(".sel-info .market-note")].some(visible);
+
+/**
+ * 市場 first opened (R28-04 A, ceo 2026-11-30): its note there; read, and the market opened again, the note gone; 買／賣
+ * not moved by it (under it, they dropped two lines). Then the note back (its key cleared), so the taps that follow are
+ * made while it is there (第一次打開馬上連按, judged as every tap is).
+ */
+async function checkMarketNote(scene: Scene): Promise<void> {
+  if (!marketNote()) {
+    layoutBad(scene.name, "note", "第一次打開沒有說明（量不到說明收掉前後）");
+    return;
+  }
+  const before = marketPlaces();
+  saveHintSeen(MARKET_HINT_KEY);
+  if (!(await scene.enter())) return;
+  await settle();
+  const after = marketPlaces();
+  if (marketNote()) layoutBad(scene.name, "note", "看過說明以後再打開，說明還在");
+  else if (before.size === 0 || after.size !== before.size) layoutBad(scene.name, "note", `說明收掉前後買賣的按鈕數不同（${before.size}、${after.size}）`);
+  else {
+    const moved = [...before].map(([k, a]) => ({ k, d: Math.max(Math.abs((after.get(k)?.x ?? Number.NaN) - a.x), Math.abs((after.get(k)?.y ?? Number.NaN) - a.y)) })).filter((m) => !(m.d <= MOVE_PX));
+    if (moved.length === 0) layoutSeen(scene.name, "note", "說明收掉前後，買賣的按鈕都沒有動");
+    else layoutBad(scene.name, "note", `說明收掉以後 ${moved.map((m) => `「${m.k}」移了 ${Number.isNaN(m.d) ? "?" : px(m.d)} px`).join("、")}`);
+  }
+  try {
+    localStorage.removeItem(MARKET_HINT_KEY);
+  } catch {
+    // Not kept.
+  }
+  if ((await scene.enter()) && (await settle(), !marketNote())) layoutBad(scene.name, "note-again", "說明清掉以後再打開，說明沒有回來");
+}
+
 /** At the end: what should have been measured and was not (a depot without ＋ beside 收起, 收起 pressed with the folded pair never seen). */
 function checkColumnMeasured(): void {
   for (const scene of entered) {
@@ -1026,6 +1092,7 @@ function checkColumnMeasured(): void {
   }
   if ([...entered].some((s) => DEPOTS.has(s) || /^(兵營|馬廄|靶場|法師館|主城|箭塔|民居|農田|市場)$/.test(s)) && ![...seenKinds].some((k) => k.endsWith("|order"))) layoutBad("（全部）", "order-unseen", "沒有一個面板量到 ✕ 和收起的上下");
   if (foldPressed && ![...seenKinds].some((k) => k.endsWith("|folded"))) layoutBad("（全部）", "folded-unseen", "按了收起，卻沒量到收起時「展開」和 ✕ 並排");
+  if (entered.has("市場") && !seenKinds.has("市場|note") && !layoutKinds.has("市場|note")) layoutBad("市場", "note", "沒量到說明收掉前後");
 }
 
 // --- the run --------------------------------------------------------------------------------------------------------
@@ -1038,6 +1105,7 @@ async function runScene(scene: Scene): Promise<void> {
     return;
   }
   entered.add(scene.name);
+  if (scene.name === "市場") await checkMarketNote(scene);
   const done = new Set<string>();
   for (let guard = 0; guard < 200; guard++) {
     if (!scene.holds() && !(await scene.enter())) {
@@ -1062,13 +1130,27 @@ async function runScene(scene: Scene): Promise<void> {
       results.notPressed.push({ scene: scene.name, label, reason: "現在不能按（灰的）" });
       continue;
     }
+    // Under the foot of what scrolls (a tall panel: the ⌄ row there): scrolled to, as a player does before tapping it.
+    const body = el.closest<HTMLElement>(".sel-body");
+    if (body !== null) {
+      const e = el.getBoundingClientRect();
+      const v = body.getBoundingClientRect();
+      if (e.top < v.top - 0.5 || e.bottom > v.bottom + 0.5) {
+        el.scrollIntoView({ block: "nearest" });
+        await settle();
+      }
+    }
     const r = el.getBoundingClientRect();
     const x = r.x + r.width / 2;
     const y = r.y + r.height / 2;
     const top = document.elementFromPoint(x, y)?.closest("button");
     if (top !== el) {
       const what = document.elementFromPoint(x, y);
-      results.notPressed.push({ scene: scene.name, label, reason: `被蓋住（中間是 ${top !== null && top !== undefined ? labelOf(top) : `${what?.tagName ?? "?"}.${String(what?.className ?? "")}`}）` });
+      // Where it, what scrolls and the panel were (why: a panel that cuts its body, a body not scrolled to it…).
+      const at = (e: Element | null | undefined) => (e === null || e === undefined ? "-" : rectText(e.getBoundingClientRect()));
+      const sb = el.closest<HTMLElement>(".sel-body");
+      const where = `按鈕 ${rectText(r)}，捲動區 ${at(sb)}（捲到 ${sb === null ? "-" : `${px(sb.scrollTop)}/${px(sb.scrollHeight - sb.clientHeight)}`}），面板 ${at(el.closest(".sel-info"))}`;
+      results.notPressed.push({ scene: scene.name, label, reason: `被蓋住（中間是 ${top !== null && top !== undefined ? labelOf(top) : `${what?.tagName ?? "?"}.${String(what?.className ?? "")}`}；${where}）` });
       counts.covered++;
       continue;
     }
@@ -1140,6 +1222,12 @@ export async function runStableButtons(): Promise<void> {
     return;
   }
   window.__stableButtons = results;
+  // 市場's note not read yet (the app's simulator keeps what an earlier run saved): its first opening as a new player's.
+  try {
+    localStorage.removeItem(MARKET_HINT_KEY);
+  } catch {
+    // Not kept: the note shows anyway.
+  }
   const reps = Number(q.get("reps") ?? "10");
   REPEAT = Number.isInteger(reps) && reps >= 2 && reps <= 10 ? reps : 10;
   window.addEventListener("error", (e) => results.errors.push(`error: ${e.message}`));
