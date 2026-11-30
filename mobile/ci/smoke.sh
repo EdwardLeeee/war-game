@@ -34,6 +34,36 @@ trap cleanup EXIT
 xcrun simctl boot "${udid}"
 xcrun simctl bootstatus "${udid}" -b >/dev/null
 
+# The page's processes (the app, its web content, the test runner): %CPU and memory, for the log.
+cpu() {
+    ps -Ao pcpu=,rss=,comm= | grep -E 'com\.apple\.WebKit\.WebContent$|/App\.app/App$|AppUITests-Runner' |
+        sed -E 's#^ *([0-9.]+) +([0-9]+) +.*/#\1 \2 #' | awk '{printf "%s %s%% %dMB; ", $3, $1, $2 / 1024}'
+}
+
+# The runner's memory (ceo 2026-11-30: the three iOS jobs GitHub cancelled, 46110331648,
+# 46116501545, 46413966536, had a runner too slow even to clean up after; macos-latest has 7 GB):
+# swap in use, memory_pressure's free percentage, and the three processes with the most memory.
+mem() {
+    local swap free top
+    swap=$(sysctl -n vm.swapusage 2>/dev/null | sed -E 's/.*used = ([0-9.]+M).*/\1/')
+    free=$(memory_pressure 2>/dev/null | sed -n 's/^System-wide memory free percentage: //p')
+    top=$(ps -Ao rss=,comm= | sort -rn | head -n 3 |
+        awk '{ rss = $1; $1 = ""; n = $0; sub(/^ +/, "", n); sub(".*/", "", n); printf "%s %dMB; ", n, rss / 1024 }')
+    printf 'swap used %s, free %s; most: %s' "${swap:-?}" "${free:-?}" "${top}"
+}
+
+# Spotlight's indexing off on the runner before the tests (ceo 2026-12-01: run 46467470331 got
+# stuck with 9% memory free and gigabytes in swap; #597's run had mds_stores at 418 MB). Never stops
+# the smoke test: without sudo, a line says so and it stays on.
+echo "SMOKE memory before Spotlight off: $(mem)"
+if sudo -n mdutil -a -i off >/dev/null 2>&1; then
+    sudo -n killall mds_stores >/dev/null 2>&1 || true
+    sleep 20
+    echo "SMOKE Spotlight indexing off; memory 20 s after: $(mem)"
+else
+    echo "SMOKE Spotlight: no sudo, indexing left on"
+fi
+
 start=$SECONDS
 xcodebuild test -project "${project}" -scheme AppSmoke -configuration Debug \
     -destination "id=${udid}" -derivedDataPath "${dd}" -resultBundlePath "${result}" \
@@ -118,24 +148,6 @@ PY
 # measures; SmokeUITests.testStableButtons taps. A box that moves, a tap that misses or a wrong
 # reaction fails the smoke test, and so the release (nothing is uploaded). Required once the game
 # built here has the client's module; before that, a page without it is only noted.
-# The page's processes (the app, its web content, the test runner): %CPU and memory, for the log.
-cpu() {
-    ps -Ao pcpu=,rss=,comm= | grep -E 'com\.apple\.WebKit\.WebContent$|/App\.app/App$|AppUITests-Runner' |
-        sed -E 's#^ *([0-9.]+) +([0-9]+) +.*/#\1 \2 #' | awk '{printf "%s %s%% %dMB; ", $3, $1, $2 / 1024}'
-}
-
-# The runner's memory (ceo 2026-11-30: the three iOS jobs GitHub cancelled, 46110331648,
-# 46116501545, 46413966536, had a runner too slow even to clean up after; macos-latest has 7 GB):
-# swap in use, memory_pressure's free percentage, and the three processes with the most memory.
-mem() {
-    local swap free top
-    swap=$(sysctl -n vm.swapusage 2>/dev/null | sed -E 's/.*used = ([0-9.]+M).*/\1/')
-    free=$(memory_pressure 2>/dev/null | sed -n 's/^System-wide memory free percentage: //p')
-    top=$(ps -Ao rss=,comm= | sort -rn | head -n 3 |
-        awk '{ rss = $1; $1 = ""; n = $0; sub(/^ +/, "", n); sub(".*/", "", n); printf "%s %dMB; ", n, rss / 1024 }')
-    printf 'swap used %s, free %s; most: %s' "${swap:-?}" "${free:-?}" "${top}"
-}
-
 # A watchdog beside each 按鈕不動 run (ceo 2026-11-28: run 46116501545 went silent for 7 minutes
 # after step 117, stuck inside an XCUITest call, so the test's own 60 s rule never ran): the page's
 # CPU into the log every minute; no new SMOKE line for 120 s: a screenshot, the CPU, then the test
