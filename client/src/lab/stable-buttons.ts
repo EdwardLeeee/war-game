@@ -1289,6 +1289,12 @@ export async function runStableButtons(): Promise<void> {
     return;
   }
   window.__stableButtons = results;
+  // ?part=k/m or ?part=k (of 4): every m-th screen from the k-th, each part its own game from 開始 (this page's load),
+  // what it needs set up by its screens. Playwright's tests and the app (mobile 2026-12-01, #598: a run in four) alike.
+  // Read first: the line says which part from its first writing (mobile 2026-12-01, #602).
+  const part = /^([0-9]+)(?:\/([0-9]+))?$/.exec(q.get("part") ?? "");
+  const parts = part === null ? 1 : Number(part[2] ?? "4");
+  partNo = part === null ? 0 : Number(part[1]);
   // 市場's note not read yet (the app's simulator keeps what an earlier run saved): its first opening as a new player's.
   try {
     localStorage.removeItem(MARKET_HINT_KEY);
@@ -1317,11 +1323,6 @@ export async function runStableButtons(): Promise<void> {
   for (let i = 0; i < 1200 && window.__proto?.ready !== true; i++) await sleep(50);
   for (let i = 0; i < 200 && (window.__proto?.game?.header().tick ?? 0) < 5; i++) await sleep(50);
   hook().stock({ food: 99999, wood: 99999, gold: 99999, crystal: 999 });
-  // ?part=k/m or ?part=k (of 4): every m-th screen from the k-th, each part its own game from 開始 (this page's load),
-  // what it needs set up by its screens. Playwright's tests and the app (mobile 2026-12-01, #598: a run in four) alike.
-  const part = /^([0-9]+)(?:\/([0-9]+))?$/.exec(new URLSearchParams(location.search).get("part") ?? "");
-  const parts = part === null ? 1 : Number(part[2] ?? "4");
-  partNo = part === null ? 0 : Number(part[1]);
   const all = scenes();
   const list = part === null ? all : all.filter((_, i) => i % parts === partNo - 1);
   planned = list.length;
