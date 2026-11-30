@@ -290,9 +290,11 @@
     // SmokeUITests.testStableButtons, which cannot type a URL into the web view: a small link at the
     // top-right corner, only on the plain page's start screen (never over a button under test).
     // A second link opens the stand-in below (stable=fake), which checks the tapping side alone.
+    // Then one link a part (ceo 2026-12-01: the page in parts, each on a fresh app, smoke.sh).
     const links = [
       ["mobile-stable-buttons", "./?test=1&mock=1&stable=1", 2],
       ["mobile-stable-fake", "./?test=1&mock=1&stable=fake", 34],
+      ...[1, 2, 3, 4].map((k) => [`mobile-stable-buttons-${k}`, `./?test=1&mock=1&stable=1&part=${k}`, 34 + 32 * k]),
     ].map(([name, href, top]) => {
       const a = document.createElement("a");
       a.id = a.textContent = name;
