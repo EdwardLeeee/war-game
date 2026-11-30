@@ -163,17 +163,25 @@ watchdog() { # watchdog <label> <test>
     done
 }
 
-# A runner short of memory before 按鈕不動 (ceo 2026-12-01): its 按鈕不動 and background-save runs
-# crawl and get stuck, and GitHub may cancel the whole job with nothing kept (46467470331,
-# 46479702064, 46486988963, 46487201165: 1.4–2.4 GB in swap here, then 3–9% free and taps of 10–120 s).
-# The runs that went smoothly had none here (46467475829, 46486972619). Swap grows during the main
-# smoke test (46483081479: none before it, 1.5 GB after), so it is read here, not before the tests.
-# 1 GB or more: stop with the reason, to be run again; the free percentage jumps too much
-# (4–68% on one runner) to judge by.
+# The simulator shut down and booted again before 按鈕不動, CoreSimulator's service too (ceo
+# 2026-12-01): what the main smoke test left goes back (run 46522558631: free 67% → 80%; its four
+# parts the fastest yet, 2.3–3.4 minutes). Then a runner still short of memory stops here, to be run
+# again: its 按鈕不動 and background-save runs crawl and get stuck, and GitHub may cancel the whole
+# job with nothing kept (46467470331, 46479702064, 46486988963, 46487201165: 1.4–2.4 GB in swap
+# here, then 3–9% free and taps of 10–120 s; the smooth runs had none). 1 GB or more in swap after
+# the restart fails; the free percentage jumps too much (4–68% on one runner) to judge by.
+echo "SMOKE memory before the simulator's restart: $(mem)"
+t=$SECONDS
+xcrun simctl shutdown "${udid}" >/dev/null 2>&1 || true
+killall -9 com.apple.CoreSimulator.CoreSimulatorService >/dev/null 2>&1 || true
+sleep 10
+xcrun simctl boot "${udid}" || echo "::warning::the simulator did not boot again"
+xcrun simctl bootstatus "${udid}" -b >/dev/null
+sleep 20
 swapped=$(sysctl -n vm.swapusage 2>/dev/null | sed -nE 's/.*used = ([0-9]+)(\.[0-9]+)?M.*/\1/p')
-echo "SMOKE memory before 按鈕不動: $(mem)"
+echo "SMOKE memory after the simulator's restart ($((SECONDS - t)) s): $(mem)"
 if [ -n "${swapped}" ] && [ "${swapped}" -ge 1024 ]; then
-    echo "::error::這台 runner 在按鈕不動之前就缺記憶體（swap ${swapped} MB；$(mem)），不是測試或遊戲的問題，請重跑 / this runner is short of memory before 按鈕不動: run the job again"
+    echo "::error::這台 runner 缺記憶體：模擬器重開之後 swap 還有 ${swapped} MB（$(mem)），不是測試或遊戲的問題，請重跑 / this runner is short of memory even after the simulator's restart: run the job again"
     exit 1
 fi
 

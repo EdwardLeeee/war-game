@@ -69,9 +69,10 @@ jobs:
     timeout-minutes: 90
     steps:
       # The runner's memory as the job starts (ceo 2026-12-01), to see whether a runner short of it
-      # can be told before the build: swap in use and the free percentage. Never fails.
+      # is different from the start: its RAM, swap in use and the free percentage. Never fails.
       - name: Runner memory at the start
         run: |
+          echo "RAM: $(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1048576 )) MB"
           sysctl vm.swapusage || true
           memory_pressure 2>/dev/null | tail -n 1 || true
       - uses: actions/checkout@v7
