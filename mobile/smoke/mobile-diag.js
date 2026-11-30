@@ -6,7 +6,8 @@
 //
 // The background save (D-083: the page keeps the game on visibilitychange / pagehide): what happened
 // after the page went away is kept in localStorage and shown by the next page as "prev":
-//   "hidden 0" / "pagehide 3"      the event, ms after the first one
+//   "app-away 0" / "hidden 1500" / "pagehide 3"   the event, ms after the first one ("app-away":
+//                                  the app's, SceneDelegate; "pause": Capacitor's)
 //   "saved 2615 850"               the kept game's tick (IndexedDB) changed, at that ms
 //   "alive 4000"                   the page still ran then (written every 500 ms for 20 s)
 // and "saved" is the kept game's tick as this page finds it.
@@ -142,6 +143,9 @@
     else record(`visible ${since()}`);
   });
   addEventListener("pagehide", () => void leaving("pagehide"));
+  // The app's own signal (SceneDelegate.sceneWillResignActive), and Capacitor's at didEnterBackground.
+  document.addEventListener("app-away", () => void leaving("app-away"));
+  document.addEventListener("pause", () => record(`pause ${since()}`));
   document.addEventListener("freeze", () => record(`freeze ${since()}`));
   document.addEventListener("resume", () => record(`resume ${since()}`));
 

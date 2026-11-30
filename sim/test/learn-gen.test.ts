@@ -13,7 +13,7 @@ import { checkCanary, type Examiner, init, type Item, listedSum, lookItems, need
 import { checkSettings, type GenSettings, pick, propose, SCREEN, screenBase, screenExaminerSeed, screenVsSeed } from "../src/ai/learn/gen.ts";
 import { active, type Field, fieldsOf, HARD_FIXED, HARD_NOW, HARD_SPACE, type HP, normalize, validateHard } from "../src/ai/learn/hard-space.ts";
 import { generateMap } from "../src/core/map.ts";
-import { NO_CRYSTAL, rules } from "../src/core/rules.ts";
+import { rules } from "../src/core/rules.ts";
 import { TownSize } from "../src/protocol.ts";
 import { blockBase, EXAM_SEEDS, isExamSeed } from "../src/ai/learn/seeds.ts";
 
@@ -140,7 +140,8 @@ test("hard-space: the fields that change no game are fixed, not searched (measur
     assert.match(why, /it ran in them \(.+\)/, f);
     assert.match(why, /measure again/, f);
   }
-  assert.ok(inert.filter((f) => /D-135/.test(HARD_FIXED[f]!)).length === 3 && NO_CRYSTAL.on, "crystal back (NO_CRYSTAL off): measure vein, crystalStop and mageReserve again");
+  // What the computer is told (rules().features.noCrystal), not the switch NO_CRYSTAL: D-135's first layer (#553) removes the switch.
+  assert.ok(inert.filter((f) => /D-135/.test(HARD_FIXED[f]!)).length === 3 && rules(generateMap()).features?.noCrystal === true, "crystal back: measure vein, crystalStop and mageReserve again");
 });
 
 test("hard-space: the fields that were measured so but could not act, or were the change itself, are searched", () => {

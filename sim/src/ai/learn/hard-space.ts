@@ -137,7 +137,7 @@ export const HARD_SPACE: Partial<Record<Field, Space>> = {
  * The fields never changed, each with why. Fixes for what the user's games showed are kept on: no examiner plays that
  * way, so the exam cannot see that turning one off is worse, and a search would drop them for nothing.
  */
-const D135 = "D-135: no crystal under the rules as they are (NO_CRYSTAL), so it does nothing";
+const D135 = "D-135: no crystal under the rules as they are (features.noCrystal), so it does nothing";
 /**
  * Measured 2026-11-24/25 (ceo): under the rules as they are (main f1b7906b, sim build id 40b95e9b4837) no game of `n` of
  * hard (as it plays: HARD_NOW) with the field one step from it, and at the ends of its range (a switch flipped), differed
@@ -165,7 +165,7 @@ export const HARD_FIXED: Partial<Record<Field, string>> = {
   fortArmyWorth: "P1: no automated opponent shows it, the user's games do",
   cornerGuess: "D-139: where the enemy's main city is; a fix",
   lumberMove: "D-096: one lumber camp all game in the user's game; a fix",
-  // D-135 (rules.ts NO_CRYSTAL): the mage hall's crystal condition is cut short, the maps have no vein, crystal is always 0.
+  // D-135 (rules features.noCrystal): the mage hall's crystal condition is cut short, the maps have no vein, crystal is always 0.
   vein: D135,
   crystalStop: D135,
   mageReserve: D135,
