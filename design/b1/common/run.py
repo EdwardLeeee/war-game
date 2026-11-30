@@ -645,6 +645,15 @@ for _f in range(8):
         CAMERA[_t] = dict(proj.DIAMOND, az=proj.DIAMOND["az"] - r27_yaw(_f))
         LOOK[_t] = "r8"
         FOLDER[_t] = "r8o12"
+# (the check 2026-11-30: on facings 5-7 the flag's corner is the near one; outpost_v7 now keeps the whole flag in their
+# front layers, drawn over the men. Only those front layers again, one CI job a culture and facing.)
+for _f in (5, 6, 7):
+    for _c in CULTURES:
+        _t = f"r8o12f_{_c}_{_f}"
+        TARGETS[_t] = [pc for pc in TARGETS[f"r8o12_{_c}_{_f}"] if "_front_f" in pc["name"]]
+        CAMERA[_t] = CAMERA[f"r8o12_{_c}_{_f}"]
+        LOOK[_t] = "r8"
+        FOLDER[_t] = "r8o12"
 # art-v7.4 (the review 2026-11-04): the R9 city's damaged look again, its fire dimmer (main_city_r9: core 2, not 9)
 TARGETS["r8v74"] = [pc for pc in TARGETS["r8v7c"] if pc["name"] == "main_city_E_damaged"]
 CAMERA["r8v74"] = proj.DIAMOND
