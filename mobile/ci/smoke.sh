@@ -29,7 +29,18 @@ print(rt["identifier"], pick[-1]["identifier"])')
 EOF
 udid="$(xcrun simctl create war-game-smoke "${device}" "${runtime}")"
 echo "simulator ${udid}: ${device} on ${runtime}" | tee "${out}/device.txt"
-cleanup() { xcrun simctl shutdown "${udid}" >/dev/null 2>&1; xcrun simctl delete "${udid}" >/dev/null 2>&1; }
+# The runner's swap in use and free percentage every 10 s ("<epoch s> <swap> <free>") into
+# memory.txt, for the tests' warnings about a slow Home press (ceo 2026-12-01).
+while :; do
+    echo "$(date +%s) $(sysctl -n vm.swapusage 2>/dev/null | sed -nE 's/.*used = ([0-9.]+M).*/\1/p') $(memory_pressure 2>/dev/null | sed -n 's/^System-wide memory free percentage: //p')"
+    sleep 10
+done >"${out}/memory.txt" 2>/dev/null &
+sampler=$!
+cleanup() {
+    kill "${sampler}" >/dev/null 2>&1
+    xcrun simctl shutdown "${udid}" >/dev/null 2>&1
+    xcrun simctl delete "${udid}" >/dev/null 2>&1
+}
 trap cleanup EXIT
 xcrun simctl boot "${udid}"
 xcrun simctl bootstatus "${udid}" -b >/dev/null
@@ -44,9 +55,20 @@ status=$?
 echo "xcodebuild test: exit ${status} after $((SECONDS - start)) s (build and test)"
 grep -E '^SMOKE |error:|Test Case .*(passed|failed)|XCTAssert|\*\* TEST' "${out}/xcodebuild.log" | tail -n 80
 grep -o 'SMOKE .*' "${out}/xcodebuild.log" >"${out}/smoke.txt" || true
-# The tests' "WARNING:" lines (a tap the page never got, then one that went on: ceo 2026-12-01) as
-# the run's warnings; they do not fail it. warn <file>
-warn() { grep -o 'WARNING: .*' "$1" 2>/dev/null | while IFS= read -r w; do echo "::warning::${w}"; done; }
+# The tests' "WARNING:" lines (a tap the page never got, then one that went on; a Home press
+# that took over 5 s: ceo 2026-12-01) as the run's warnings, into warnings.txt too; they do not fail
+# it. A slow press's with the runner's memory then (memory.txt, by its "press at"). warn <file>
+warn() {
+    grep -o 'WARNING: .*' "$1" 2>/dev/null | while IFS= read -r w; do
+        at=$(printf '%s' "${w}" | sed -nE 's/.*press at ([0-9]+).*/\1/p')
+        if [ -n "${at}" ]; then
+            m=$(awk -v t=$((at / 1000 + 10)) '$1 <= t { last = "swap used " $2 ", free " $3 "%" } END { print last }' "${out}/memory.txt" 2>/dev/null)
+            w="${w}; the runner then: ${m:-no reading}"
+        fi
+        echo "::warning::${w}"
+        echo "${w}" >>"${out}/warnings.txt"
+    done
+}
 warn "${out}/smoke.txt"
 
 # The attachments: the test's screenshots (PNG, named by their step) into screenshots/, XCTest's
@@ -286,11 +308,11 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     {
         echo "### Smoke test ($(cat "${out}/device.txt"))"
         echo
-        if cat "${out}/smoke.txt" "${out}/bg-trips.txt" 2>/dev/null | grep -q 'WARNING: '; then
+        if [ -s "${out}/warnings.txt" ]; then
             echo "Warnings (they do not fail the run):"
             echo
             echo '```'
-            cat "${out}/smoke.txt" "${out}/bg-trips.txt" 2>/dev/null | grep -o 'WARNING: .*'
+            cat "${out}/warnings.txt"
             echo '```'
             echo
         fi

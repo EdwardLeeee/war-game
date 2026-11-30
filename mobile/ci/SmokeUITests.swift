@@ -65,6 +65,9 @@ final class SmokeUITests: XCTestCase {
     /// to throw (the test fails with it; the screenshots so far stay in the result).
     private func stop(_ why: String) -> Stopped {
         shot("failed")
+        // The findings so far too: a test stopped midway never gets to its end, where they are
+        // printed (ceo 2026-12-01: run 46482934142 stopped on the game time and hid them).
+        for f in findings { log("FINDING: \(f)") }
         log("FAILED: \(why)")
         print(app.debugDescription)
         return Stopped(description: why)
@@ -324,16 +327,30 @@ final class SmokeUITests: XCTestCase {
         return best
     }
 
+    /// Presses Home: the time it was pressed and the time the call came back, in epoch ms. A call
+    /// over 5 s (the simulator's, on a runner short of memory: run 46487201165, trip 10, 5.8 s) is a
+    /// WARNING only; smoke.sh adds the runner's memory then, by "press at".
+    private func pressHome(_ tag: String) -> (press: Int64, pressed: Int64) {
+        let press = epochMs()
+        XCUIDevice.shared.press(.home)
+        let pressed = epochMs()
+        if pressed - press > 5000 { log("WARNING: \(tag): the Home press took \(pressed - press) ms (press at \(press))") }
+        return (press, pressed)
+    }
+
     /// The leave checks (ceo 2026-11-30) for a trip away or a kill: app-away came within 10 s of
     /// the Home press; and the game time `now` (back, or gone on with) is within 1 s of the HUD's
     /// game time at the first leave (app-away, or hidden / pagehide when one came first). Not the
     /// test's reading before Home: the simulator's press can take seconds to reach the app (run
     /// 46427077216, kill 3). Logs, adds findings; returns app-away's delay in ms.
     @discardableResult
-    private func checkLeave(_ tag: String, _ label: String, press: Int64, now: Int) -> Int64? {
-        let delay = times("app-away", label).first(where: { $0 >= press - 2000 }).map { $0 - press }
-        let shown = delay.map { "+\($0) ms" } ?? "none"
-        if delay == nil || delay! > 10_000 { findings.append("\(tag): no app-away within 10 s of Home (\(shown))") }
+    private func checkLeave(_ tag: String, _ label: String, press: Int64, pressed: Int64, now: Int) -> Int64? {
+        let away = times("app-away", label).first(where: { $0 >= press - 2000 })
+        let delay = away.map { $0 - press }
+        // Within 10 s of the Home press's call coming back (ceo 2026-12-01: how long the call
+        // itself takes is the simulator's; it is logged, and a slow one is a warning).
+        let shown = away.map { "+\($0 - press) ms (+\($0 - pressed) ms after the call came back)" } ?? "none"
+        if away == nil || away! - pressed > 10_000 { findings.append("\(tag): no app-away within 10 s of the Home press (\(shown))") }
         guard let lead = firstLeave(label, since: press - 2000) else {
             findings.append("\(tag): no game time at app-away, hidden or pagehide")
             log("\(tag): app-away \(shown); no leave with a game time")
@@ -432,9 +449,8 @@ final class SmokeUITests: XCTestCase {
         var delays: [Int64] = []
         for i in 1 ... 12 {
             let g = gameSeconds() ?? -1
-            let press = epochMs()
-            XCUIDevice.shared.press(.home)
-            log("TRIP \(i) Home, game \(g) s read before, press \(press), returned +\(epochMs() - press) ms")
+            let (press, pressed) = pressHome("TRIP \(i)")
+            log("TRIP \(i) Home, game \(g) s read before, press \(press), returned +\(pressed - press) ms")
             sleep(6)
             app.activate()
             sleep(2)
@@ -446,16 +462,14 @@ final class SmokeUITests: XCTestCase {
             let after = gameSeconds() ?? -1
             log(String(format: "TRIP %d back: paused %@ (繼續 waited for %.1f s), game %d s", i, paused ? "true" : "false", waited, after))
             if !paused { findings.append("trip \(i): not paused when back") }
-            if let d = checkLeave("TRIP \(i)", label, press: press, now: after) { delays.append(d) }
+            if let d = checkLeave("TRIP \(i)", label, press: press, pressed: pressed, now: after) { delays.append(d) }
             if paused { tapResume("TRIP \(i)", resume) }
             sleep(3)
         }
 
         for (k, wait) in [3, 3, 3, 1].enumerated() {
             let g = gameSeconds() ?? -1
-            let press = epochMs()
-            XCUIDevice.shared.press(.home)
-            let pressed = epochMs()
+            let (press, pressed) = pressHome("KILL \(k + 1)")
             log("KILL \(k + 1) Home, game \(g) s read before, press \(press), returned +\(pressed - press) ms")
             // `wait` s after the Home press is done (the press itself can take over a second).
             let left = Int64(wait * 1000) - (epochMs() - pressed)
@@ -476,7 +490,7 @@ final class SmokeUITests: XCTestCase {
             sleep(3)
             let back = gameSeconds() ?? -1
             log("KILL \(k + 1) continued at game \(back) s (offered \(offered))")
-            if let d = checkLeave("KILL \(k + 1) (\(wait) s after Home)", opened, press: press, now: back) { delays.append(d) }
+            if let d = checkLeave("KILL \(k + 1) (\(wait) s after Home)", opened, press: press, pressed: pressed, now: back) { delays.append(d) }
             let resume = app.buttons["繼續"].firstMatch
             if resume.waitForExistence(timeout: 10) && resume.isHittable { tapResume("KILL \(k + 1)", resume) }
             // Some game time before the next one, so its save is told from this one's.
@@ -521,8 +535,7 @@ final class SmokeUITests: XCTestCase {
         // whether "hidden" came, how long the page ran and when the save landed.
         let early = waitForGameTime(70, timeout: 300)
         if early < 70 { throw stop("the game time never passed 1:10 (last seen \(early) s)") }
-        let away = epochMs()
-        XCUIDevice.shared.press(.home)
+        let (away, awayPressed) = pressHome("away and back")
         log(String(format: "pressed Home at %d:%02d, coming back", early / 60, early % 60))
         sleep(8)
         app.activate()
@@ -532,7 +545,7 @@ final class SmokeUITests: XCTestCase {
         // The page pauses as the app loses the front (app-away, the user 2026-11-30: Home, the app
         // switcher, Control Center, a call), so it is back paused, at the game time it left.
         let resume = app.buttons["繼續"].firstMatch
-        checkLeave("away and back", backDiag, press: away, now: gameSeconds() ?? -1)
+        checkLeave("away and back", backDiag, press: away, pressed: awayPressed, now: gameSeconds() ?? -1)
         let w0 = Date()
         let shown = shows(resume, within: 10)
         log(String(format: "away and back: paused %@ (繼續 waited for %.1f s)", shown ? "true" : "false", Date().timeIntervalSince(w0)))
@@ -551,8 +564,7 @@ final class SmokeUITests: XCTestCase {
         // 4. Away (the page keeps the game on visibilitychange), then killed.
         let atHome = gameSeconds() ?? played
         log(String(format: "game time at Home %d:%02d", atHome / 60, atHome % 60))
-        let press = epochMs()
-        XCUIDevice.shared.press(.home)
+        let (press, pressed) = pressHome("away and killed")
         log("pressed Home")
         sleep(5)
         app.terminate()
@@ -581,7 +593,7 @@ final class SmokeUITests: XCTestCase {
         let continued = gameSeconds() ?? back
         log(String(format: "continued at %d:%02d (Home at %d:%02d)", continued / 60, continued % 60, atHome / 60, atHome % 60))
         // Kept as the app left the front: within 1 s of the HUD's game time then.
-        checkLeave("away and killed", opened, press: press, now: continued)
+        checkLeave("away and killed", opened, press: press, pressed: pressed, now: continued)
         if start.exists && start.isHittable { findings.append("開始 still on screen after going on") }
         shot("05-continued")
         checkDiag("after going on")
