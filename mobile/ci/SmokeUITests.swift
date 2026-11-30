@@ -361,10 +361,12 @@ final class SmokeUITests: XCTestCase {
     }
 
     /// Taps 繼續 and checks the game goes on within 5 s (ceo 2026-12-01: run 46433051004's main
-    /// smoke test tapped 繼續 and the game stayed paused for 10 minutes). When it does not: a
-    /// finding saying whether the page got the tap (mobile-diag's "tap" lines), then one more tap,
-    /// its outcome logged and, when that one does nothing too, a second finding. Never tapped again
-    /// quietly. Returns the taps made.
+    /// smoke test tapped 繼續 and the game stayed paused for 10 minutes). A tap that does nothing is
+    /// told by mobile-diag's "tap" lines: the page got it, or not; then one more tap, never quietly.
+    /// Judged (ceo 2026-12-01): the page got a tap on 繼續 and the game did not go on, either tap: a
+    /// finding. The first tap never reaching the page and the second going on: a warning only (a
+    /// "WARNING:" line; smoke.sh makes it a ::warning and lists it in the Summary), the simulator's.
+    /// Both never reaching it: a finding. Returns the taps made.
     @discardableResult
     private func tapResume(_ tag: String, _ resume: XCUIElement) -> Int {
         let t = epochMs()
@@ -375,14 +377,23 @@ final class SmokeUITests: XCTestCase {
         }
         let taps = pageTaps(diagLine("\(tag) 繼續 did nothing"), since: t - 500)
         let got = taps.contains { $0.contains("繼續") }
-        findings.append("\(tag): tapped 繼續, still paused after 5 s; the page " +
-            (got ? "got the tap (\(taps.joined(separator: ", "))) and the game did not go on" : "got no tap on 繼續 (\(taps.isEmpty ? "no tap at all" : taps.joined(separator: ", ")))"))
+        let seen = taps.isEmpty ? "no tap at all" : taps.joined(separator: ", ")
+        log("\(tag): tapped 繼續, still paused after 5 s; the page \(got ? "got the tap" : "got no tap on 繼續") (\(seen))")
+        if got { findings.append("\(tag): the page got the tap on 繼續 and the game did not go on (\(seen))") }
         let t2 = epochMs()
         resume.tap()
         let again = goesOn(resume, within: 5)
         let taps2 = pageTaps(diagLine("\(tag) 繼續 again"), since: t2 - 500)
-        log("\(tag): tapped 繼續 again: \(again ? "going on" : "still paused") (2 taps); the page got \(taps2.isEmpty ? "no tap" : taps2.joined(separator: ", "))")
-        if !again { findings.append("\(tag): tapped 繼續 twice, still paused") }
+        let got2 = taps2.contains { $0.contains("繼續") }
+        let seen2 = taps2.isEmpty ? "no tap at all" : taps2.joined(separator: ", ")
+        log("\(tag): tapped 繼續 again: \(again ? "going on" : "still paused") (2 taps); the page \(got2 ? "got the tap" : "got no tap on 繼續") (\(seen2))")
+        if again {
+            if !got { log("WARNING: \(tag): the first tap on 繼續 never reached the page; the second went on") }
+        } else if got2 {
+            findings.append("\(tag): the page got the second tap on 繼續 and the game did not go on (\(seen2))")
+        } else if !got {
+            findings.append("\(tag): two taps on 繼續, neither reached the page")
+        }
         return 2
     }
 

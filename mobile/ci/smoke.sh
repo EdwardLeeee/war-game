@@ -44,6 +44,10 @@ status=$?
 echo "xcodebuild test: exit ${status} after $((SECONDS - start)) s (build and test)"
 grep -E '^SMOKE |error:|Test Case .*(passed|failed)|XCTAssert|\*\* TEST' "${out}/xcodebuild.log" | tail -n 80
 grep -o 'SMOKE .*' "${out}/xcodebuild.log" >"${out}/smoke.txt" || true
+# The tests' "WARNING:" lines (a tap the page never got, then one that went on: ceo 2026-12-01) as
+# the run's warnings; they do not fail it. warn <file>
+warn() { grep -o 'WARNING: .*' "$1" 2>/dev/null | while IFS= read -r w; do echo "::warning::${w}"; done; }
+warn "${out}/smoke.txt"
 
 # The attachments: the test's screenshots (PNG, named by their step) into screenshots/, XCTest's
 # own (debug descriptions, UI snapshots) into attachments/; no screen recording (artifacts hold
@@ -266,6 +270,7 @@ kill "${dog}" >/dev/null 2>&1 || true
 wait "${dog}" 2>/dev/null || true
 cat "${out}/bg-trips-watchdog.txt" >>"${out}/bg-trips.txt" 2>/dev/null || true
 echo "SMOKE bg-trips: exit ${code}" | tee -a "${out}/bg-trips.txt"
+warn "${out}/bg-trips.txt"
 if [ "${code}" -ne 0 ]; then
     echo "::error::the background save (bg-trips): xcodebuild exit ${code}"
     grep -E 'FINDING|error:|XCTAssert' "${out}/bg-trips.log" | tail -n 30
@@ -281,6 +286,14 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     {
         echo "### Smoke test ($(cat "${out}/device.txt"))"
         echo
+        if cat "${out}/smoke.txt" "${out}/bg-trips.txt" 2>/dev/null | grep -q 'WARNING: '; then
+            echo "Warnings (they do not fail the run):"
+            echo
+            echo '```'
+            cat "${out}/smoke.txt" "${out}/bg-trips.txt" 2>/dev/null | grep -o 'WARNING: .*'
+            echo '```'
+            echo
+        fi
         echo "xcodebuild test exit ${status}, $((SECONDS - start)) s. Steps (seconds from the app's first launch):"
         echo
         echo '```'
