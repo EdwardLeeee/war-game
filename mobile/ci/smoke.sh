@@ -64,7 +64,7 @@ warn() {
         at=$(printf '%s' "${w}" | sed -nE 's/.*\(at ([0-9]{13})\).*/\1/p')
         case "${w}" in FINDING:*) [ -n "${at}" ] || continue ;; esac
         if [ -n "${at}" ]; then
-            m=$(awk -v t=$((at / 1000 + 10)) '$1 <= t { last = "swap used " $2 ", free " $3 "%" } END { print last }' "${out}/memory.txt" 2>/dev/null)
+            m=$(awk -v t=$((at / 1000 + 10)) '$1 <= t { last = "swap used " $2 ", free " $3 } END { print last }' "${out}/memory.txt" 2>/dev/null)
             w="${w}; the runner then: ${m:-no reading}"
         fi
         case "${w}" in
