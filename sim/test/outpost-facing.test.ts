@@ -1,5 +1,5 @@
 // D-165 (the user 2026-11-27: 「你哨所的角度都一樣，其實應該要應對關口的位置轉向」, chose 「先自動轉，不滿意再自己轉」 and
-// 「蓋好也能轉」): an outpost faces a way (Building.facing, 0-15 as a unit's facing). Given with `build`'s `dir`, else picked
+// 「蓋好也能轉」): an outpost faces a way (Building.facing, 0-7: 0 east, clockwise, 45 degrees a step). Given with `build`'s `dir`, else picked
 // from the ground (core/facing.ts); `face` turns an own one; the view and the fog's memory carry it; mirror-image
 // outposts face mirror-image ways; only outposts' facings are in the hash, only while OUTPOST_FACING is on; the computer
 // and the scripted player never read it (ceo 2026-11-27: it gives away where the owner's main city lies).
@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { createAi } from "../src/ai/ai.ts";
 import { createScriptedPlayer, planFor } from "../src/ai/scripted-player.ts";
 import { Game } from "../src/core/game.ts";
-import { autoFacing, awayFrom, type FacingWhy, homeDistances, validFacing } from "../src/core/facing.ts";
+import { autoFacing, awayFrom, facingOn, type FacingWhy, validFacing } from "../src/core/facing.ts";
 import { BUILDINGS, OUTPOST_FACING, rules } from "../src/core/rules.ts";
 import { IDENTITY, MIRROR_XY, spawnCentre } from "../src/frame.ts";
 import { BUILDING_STRIDE, BuildingField, BuildingType, Reject, Terrain, UnitType } from "../src/protocol.ts";
@@ -21,10 +21,10 @@ import { cmd, emptyGame, openArea, put, run, switchedOff } from "./helpers.ts";
 const OUT = BUILDINGS[BuildingType.Outpost];
 const rejected = (g: Game) => g.events.filter((e) => e.ev.k === "rejected").map((e) => (e.ev as { reason: number }).reason);
 const outposts = (g: Game) => Array.from({ length: g.w.buildings.count }, (_, s) => s).filter((s) => g.w.buildings.col.type[s] === BuildingType.Outpost);
-/** dir16 of a way (E 0, SE 2, S 4, SW 6, W 8, NW 10, N 12, NE 14). */
-const E = 0, SE = 2, S = 4, SW = 6, W = 8, NW = 10, N = 12, NE = 14;
+/** The ways (y points down). */
+const E = 0, SE = 1, S = 2, SW = 3, W = 4, NW = 5, N = 6, NE = 7;
 /** The x <-> y mirror image of a facing. */
-const mirror = (d: number) => (4 - d + 16) % 16;
+const mirror = (d: number) => (2 - d + 8) % 8;
 
 /** An open area (helpers.ts openArea) with its ground all open: openArea takes castle walls out of the grid, not the terrain. */
 function openGround(g: Game, size: number): { x: number; y: number } {
@@ -38,16 +38,16 @@ function rock(g: Game, cells: [number, number][]): void {
   for (const [x, y] of cells) g.w.map.terrain[y * g.w.size + x] = Terrain.Blocked;
 }
 
-test("the rules: 8 ways (even facings) by default, 4 when set; Rules and features say so", () => {
+test("the rules: 8 ways (0-7; the user's R27 choice) by default, 4 (the even ones) when set; Rules and features say so", () => {
   assert.deepEqual([OUTPOST_FACING.on, OUTPOST_FACING.dirs], [true, 8]);
   assert.equal(rules().features.outpostFacing, true);
   assert.equal(rules().outpost.facings, 8);
-  assert.deepEqual([0, 2, 14].map(validFacing), [true, true, true]);
-  assert.deepEqual([1, 16, -2, 2.5, "4", undefined].map(validFacing), [false, false, false, false, false, false]);
+  assert.deepEqual([0, 1, 7].map(validFacing), [true, true, true]);
+  assert.deepEqual([8, -1, 2.5, "4", undefined].map(validFacing), [false, false, false, false, false]);
   const was = OUTPOST_FACING.dirs;
   OUTPOST_FACING.dirs = 4;
   try {
-    assert.deepEqual([0, 4, 8, 12, 2, 6].map(validFacing), [true, true, true, true, false, false]);
+    assert.deepEqual([0, 2, 4, 6, 1, 3].map(validFacing), [true, true, true, true, false, false]);
     assert.equal(rules().outpost.facings, 4);
   } finally {
     OUTPOST_FACING.dirs = was;
@@ -70,15 +70,15 @@ test("in a gap the wall spans it and its doorway runs along the way, out away fr
   rock(g, cells);
   const why = {} as FacingWhy;
   const f = autoFacing(g.w, 0, cx - 1, cy - 1, OUT.size, why);
-  assert.equal(why.kind, "gap");
-  assert.equal(why.line, 0, "the wall runs east-west, across the corridor");
-  assert.equal(f, home.y > cy ? N : S, `out of the corridor away from home (${f})`);
+  assert.equal(why.reason, "narrow");
+  assert.equal(why.road, 2, "the road runs north-south, the wall across the corridor");
+  assert.equal(f, cy >= home.y ? S : N, `out of the corridor away from home (${f})`);
   // The same outpost on open ground (the rock gone): its back to home.
   rock(g, []);
   for (const [x, y] of cells) g.w.map.terrain[y * g.w.size + x] = Terrain.Open;
   const why2 = {} as FacingWhy;
   const f2 = autoFacing(g.w, 0, cx - 1, cy - 1, OUT.size, why2);
-  assert.equal(why2.kind, "open");
+  assert.equal(why2.reason, "open");
   assert.equal(f2, awayFrom(IDENTITY, cx - home.x, cy - home.y));
   // An east-west corridor: the wall runs north-south.
   const cells2: [number, number][] = [];
@@ -86,8 +86,8 @@ test("in a gap the wall spans it and its doorway runs along the way, out away fr
   rock(g, cells2);
   const why3 = {} as FacingWhy;
   const f3 = autoFacing(g.w, 0, cx - 1, cy - 1, OUT.size, why3);
-  assert.equal(why3.line, 2);
-  assert.equal(f3, home.x > cx ? W : E);
+  assert.equal(why3.road, 0);
+  assert.equal(f3, cx >= home.x ? E : W);
 });
 
 test("a diagonal corridor: a diagonal wall with 8 ways, a straight one with 4; a lone rock closes no line", () => {
@@ -101,13 +101,13 @@ test("a diagonal corridor: a diagonal wall with 8 ways, a straight one with 4; a
   rock(g, cells);
   const why = {} as FacingWhy;
   const f = autoFacing(g.w, 0, cx - 1, cy - 1, OUT.size, why);
-  assert.equal(why.kind, "gap");
+  assert.equal(why.reason, "narrow");
   assert.ok(f === SE || f === NW, `along the corridor (${f})`);
   const was = OUTPOST_FACING.dirs;
   OUTPOST_FACING.dirs = 4;
   try {
     const f4 = autoFacing(g.w, 0, cx - 1, cy - 1, OUT.size);
-    assert.equal(f4 % 4, 0, `4 ways: a multiple of 4 (${f4})`);
+    assert.equal(f4 % 2, 0, `4 ways: a straight one (${f4})`);
   } finally {
     OUTPOST_FACING.dirs = was;
   }
@@ -117,7 +117,7 @@ test("a diagonal corridor: a diagonal wall with 8 ways, a straight one with 4; a
   rock(h, [[b.x + 18, b.y + 15]]);
   const why2 = {} as FacingWhy;
   autoFacing(h.w, 0, b.x + 14, b.y + 14, OUT.size, why2);
-  assert.equal(why2.kind, "open");
+  assert.equal(why2.reason, "open");
 });
 
 test("open ground, the 8 ways and the 4: integer sectors, mirror-exact, ties to the lower canonical way", () => {
@@ -155,7 +155,7 @@ test("on the mirrored fixed map, player 1's outpost at the mirror image faces th
       const f1 = autoFacing(w, 1, y, x, 3);
       assert.equal(f1, mirror(f0), `(${x}, ${y}): ${f0} and (${y}, ${x}): ${f1}`);
       checked++;
-      if (why.kind === "gap") gaps++;
+      if (why.reason !== "open") gaps++;
     }
   }
   assert.ok(checked > 400 && gaps > 20, `${checked} places, ${gaps} in gaps`);
@@ -170,7 +170,7 @@ test("build: `dir` kept, a wrong one refused before paying; without it, picked f
   g.fog.explored[0].fill(1);
   g.w.res[1] = 5000;
   const wood = g.w.res[1];
-  for (const dir of [3, 16, -2, 2.5]) {
+  for (const dir of [8, 16, -2, 2.5]) {
     cmd(g, 0, { c: "build", u: [farmer], type: BuildingType.Outpost, x: a.x + 4, y: a.y + 4, dir });
     run(g, 1);
     assert.deepEqual(rejected(g), [Reject.InvalidTarget], `dir ${dir}`);
@@ -179,7 +179,7 @@ test("build: `dir` kept, a wrong one refused before paying; without it, picked f
   assert.equal(outposts(g).length, 0);
   cmd(g, 0, { c: "build", u: [farmer], type: BuildingType.Outpost, x: a.x + 4, y: a.y + 4, dir: NW });
   cmd(g, 0, { c: "build", u: [farmer], type: BuildingType.Outpost, x: a.x + 12, y: a.y + 4 });
-  cmd(g, 0, { c: "build", u: [farmer], type: BuildingType.House, x: a.x + 20, y: a.y + 4, dir: 3 });
+  cmd(g, 0, { c: "build", u: [farmer], type: BuildingType.House, x: a.x + 20, y: a.y + 4, dir: 9 });
   run(g, 1);
   assert.deepEqual(rejected(g), []);
   const [s0, s1] = outposts(g);
@@ -190,7 +190,7 @@ test("build: `dir` kept, a wrong one refused before paying; without it, picked f
   assert.ok(house !== undefined && b.facing[house] === 0, "a house has none");
 });
 
-test("face: an own outpost, going up or done, turns; another's, a house, a wrong way refused; off: NotAvailable", () => {
+test("face: an own outpost, going up, done or damaged, turns; another's, a house, a wrong way, a fallen one refused; off: NotAvailable", () => {
   const g = emptyGame();
   const a = openArea(g, 30);
   run(g, 1);
@@ -204,7 +204,7 @@ test("face: an own outpost, going up or done, turns; another's, a house, a wrong
   assert.equal(g.w.buildings.col.facing[g.w.building(mine)], SW, "going up, turned");
   cmd(g, 0, { c: "face", building: theirs, dir: E });
   cmd(g, 0, { c: "face", building: house, dir: E });
-  cmd(g, 0, { c: "face", building: mine, dir: 5 });
+  cmd(g, 0, { c: "face", building: mine, dir: 8 });
   cmd(g, 0, { c: "face", building: 99999, dir: E });
   run(g, 1);
   assert.deepEqual(rejected(g), [Reject.NotOwner, Reject.InvalidTarget, Reject.InvalidTarget, Reject.InvalidTarget]);
@@ -214,6 +214,17 @@ test("face: an own outpost, going up or done, turns; another's, a house, a wrong
     run(g, 1);
     assert.deepEqual(rejected(g), [Reject.NotAvailable]);
   })();
+  // Damaged, it turns; gone (rubble), it is no target.
+  g.w.buildings.col.hp[g.w.building(mine)] = 1;
+  cmd(g, 0, { c: "face", building: mine, dir: N });
+  run(g, 1);
+  assert.deepEqual(rejected(g), []);
+  assert.equal(g.w.buildings.col.facing[g.w.building(mine)], N);
+  g.w.buildings.col.hp[g.w.building(mine)] = 0;
+  run(g, 1);
+  cmd(g, 0, { c: "face", building: mine, dir: E });
+  run(g, 1);
+  assert.deepEqual(rejected(g), [Reject.InvalidTarget]);
 });
 
 test("the view: everyone who sees an outpost sees its facing; out of sight, the facing last seen", () => {
@@ -249,11 +260,11 @@ test("the hash: outposts' facings only, only while on; a game without outposts h
   const g = new Game({ seed: 3, scenario: "perf" });
   const s = outposts(g)[0];
   const h0 = g.hash();
-  g.w.buildings.col.facing[s] = (g.w.buildings.col.facing[s] + 2) % 16;
+  g.w.buildings.col.facing[s] = (g.w.buildings.col.facing[s] + 1) % 8;
   assert.notEqual(g.hash(), h0, "on: a turned outpost changes the hash");
   switchedOff(OUTPOST_FACING, () => {
     const a = g.hash();
-    g.w.buildings.col.facing[s] = (g.w.buildings.col.facing[s] + 2) % 16;
+    g.w.buildings.col.facing[s] = (g.w.buildings.col.facing[s] + 1) % 8;
     assert.equal(g.hash(), a, "off: facings are out of the hash");
   })();
   // A house's facing column is never hashed (always 0 anyway).
@@ -285,7 +296,7 @@ test("D-165 (ceo): the computer and the scripted player never read an outpost's 
   // In play: views whose outposts face other ways give the same orders (perf: both sides' outposts in sight).
   const turned = (v: ReturnType<typeof buildView>) => {
     const b = v.buildings.slice();
-    for (let r = 0; r < b.length; r += BUILDING_STRIDE) if (b[r + BuildingField.type] === BuildingType.Outpost) b[r + BuildingField.facing] = (b[r + BuildingField.facing] + 6) % 16;
+    for (let r = 0; r < b.length; r += BUILDING_STRIDE) if (b[r + BuildingField.type] === BuildingType.Outpost) b[r + BuildingField.facing] = (b[r + BuildingField.facing] + 3) % 8;
     return { ...v, buildings: b };
   };
   for (const kind of ["hard", "normal", "scripted"] as const) {
@@ -312,12 +323,32 @@ test("D-165 (ceo): the computer and the scripted player never read an outpost's 
   }
 });
 
-test("walking from home: 0 at home, 10 a straight step, unreached -1", () => {
-  const g = emptyGame();
-  const home = spawnCentre(IDENTITY, g.w.map.spawns[0]);
-  const d = homeDistances(g.w, home.x, home.y);
+test("R27's four examples (design/r27/spec.md 5, in this numbering): 雙河關, main cities at (18,16) and (18,113)", () => {
+  const g = new Game({ seed: 2, scenario: "standard", map: "twin-rivers" });
+  assert.deepEqual(g.w.map.spawns.map((s) => [s.cellX, s.cellY]), [[18, 16], [18, 113]]);
+  const cases: [number, number, number, number, string][] = [
+    [30, 46, 0, S, "bridge"], // the northern river's bridge head
+    [20, 63, 0, E, "narrow"], // the valley's mouth
+    [49, 41, 0, SE, "open"],
+    [53, 85, 1, NE, "open"],
+  ];
+  for (const [x, y, p, want, reason] of cases) {
+    const why = {} as FacingWhy;
+    assert.equal(autoFacing(g.w, p, x, y, OUT.size, why), want, `(${x}, ${y})`);
+    assert.equal(why.reason, reason, `(${x}, ${y})`);
+    // The client's call (pure: the ground, no frame, the main city): the same.
+    const home = { x: g.w.map.spawns[p].cellX, y: g.w.map.spawns[p].cellY };
+    assert.equal(facingOn(g.w.map.terrain, g.w.size, IDENTITY, x, y, OUT.size, home), want, `client (${x}, ${y})`);
+  }
+});
+
+test("the client's preview: facingOn needs nothing made beforehand and is cheap enough to run every frame", () => {
+  const g = new Game({ seed: 2, scenario: "standard", map: "twin-rivers" });
+  const home = { x: 18, y: 16 };
   const n = g.w.size;
-  assert.equal(d[home.y * n + home.x], 0);
-  assert.equal(d[home.y * n + home.x + 1], 10);
-  assert.ok(d.some((v) => v < 0), "rock is never reached");
+  let calls = 0;
+  const t0 = performance.now();
+  for (let y = 1; y < n - 4; y += 2) for (let x = 1; x < n - 4; x += 2, calls++) facingOn(g.w.map.terrain, n, IDENTITY, x, y, OUT.size, home);
+  const ms = (performance.now() - t0) / calls;
+  assert.ok(ms < 0.5, `${ms.toFixed(4)} ms a call over ${calls}`);
 });

@@ -1,21 +1,30 @@
 // Which way an outpost faces (D-165, OUTPOST_FACING): picked from the ground when the player (or the AI) gives none.
-// Integer maths only (no atan2): grid steps, integer walking distances and dir16.
+// A facing is a DIR8 way, 0-7, the way out along the road through its doorway: 0 east (1, 0), 1 (1, 1), 2 south (0, 1),
+// 3 (-1, 1), 4 west, 5 (-1, -1), 6 north, 7 (1, -1); clockwise on the screen (x east, y south), 45 degrees a step. k and
+// k + 4 are the same road. Integer maths only (no atan2), and pure: `facingOn` takes the ground, the builder's frame and
+// its main city, so the client's preview (main thread) runs the very same function as the simulation.
 //
-// 0. A bridge or a ford within CROSS cells (Chebyshev) of the centre is the gap it keeps: it faces the nearest crossing
-//    cell, or turns its back on it when that cell is nearer its own main city on foot than the centre (the crossing
-//    behind it, toward home). Ties between crossing cells: the lower in the owner's frame.
-// 1. From the outpost's centre, each of the four lines through it (east-west, north-south and the two diagonals) is
-//    walked both ways until ground nobody walks (rock, water, a cliff, a castle wall, the map's edge), at most REACH
-//    cells, the three lines of the footprint parallel to it each. A line whose centre one and NEED of the three in all
-//    are closed both ways within REACH spans a gap (a lone rock beside it does not); its width is the centre one's (10
-//    a straight step, 14 a diagonal one). Wider than WIDE cells is open ground (an outpost does not shut it). Tried
-//    against facing-check.ts (src/): the centre line's width with 2 of 3 closed fitted the narrow ways best (88%,
-//    against 83% for 3 of 3 and the longest of the three); WIDE 12 left no open ground taken for a gap.
-// 2. The narrowest gap gets the wall: the outpost faces across it, its doorway along the way through.
-// 3. Which of the two ways is out: the one farther from the owner's own main city on foot (integer, 8 neighbours;
-//    DOOR cells out each way). On open ground (no line closed) it turns its back on its own main city.
+// The user's rule (2026-11-27): the wall across the narrows, the doorway along the road; on open ground, its back to its
+// own main city. design/r27/spec.md section 5 (ui), as worked out here:
+// 0. A bridge or a ford within CROSS cells (Chebyshev) of the centre is the gap the outpost keeps (a bridge head): it
+//    faces the nearest crossing cell, or turns its back on it when that cell lies toward its own main city (the dot
+//    product of centre -> crossing with main city -> centre below 0). Ties between cells: the lower in the owner's
+//    frame. Before 1-2: with a castle or a cliff behind it, a bridge head's road along the crossing meets them in the
+//    band and would be no road (core's check on random maps, facing-check.ts: 75% of bridge heads right without this,
+//    95% with it).
+// 1. Each of the 4 roads (east-west, north-south, the two diagonals) gets a width: along the road, the footprint's own
+//    rows and BAND - 1 more each way (9 for a 3 x 3); in each row, from the road's centre line, the cells one can walk
+//    (bridges and fords too) out to each side, SIDE at most; the narrowest row is the road's width (10 a straight cell,
+//    14 a diagonal one). A road whose centre line meets ground nobody walks within the band is no road. The rows past
+//    the footprint matter: a bridge head's narrows are on the river, a valley's mouth beside the footprint.
+// 2. The narrowest road, if no wider than NARROW (9 straight cells: the footprint and 3 each side), is the narrows: the
+//    doorway along it. Equally narrow: the one nearer the main city -> outpost way, then straight before diagonal.
+//    A bridge or a ford on the road within BRIDGE cells of the footprint makes it a bridge head (the reason only).
+// 3. No narrows: open ground, the main city -> outpost way to the nearest of the 8 (integer sectors, 70 / 169 ~
+//    tan 22.5 degrees).
+// 4. Of a road's two ways, out is the one whose dot product with main city -> outpost is >= 0 (0: the lower canonical).
 // Worked out in the owner's frame (frame.ts) and turned back, so on a mirrored map mirror-image outposts face
-// mirror-image ways; ties go to the lower canonical way (straight lines before diagonal ones).
+// mirror-image ways (the client, which knows no frame, may pass IDENTITY: only exact ties differ, and it sends its `dir`).
 
 import { footprintCentre, type Frame, spawnCentre, stepOrder, toCanon } from "../frame.ts";
 import { crossingTerrain, walkableTerrain } from "../protocol.ts";
@@ -23,44 +32,47 @@ import { DIR8_COST, DIR8_DX, DIR8_DY } from "./fixed.ts";
 import { OUTPOST_FACING } from "./rules.ts";
 import type { World } from "./world.ts";
 
-/** Cells (Chebyshev) from the centre within which a bridge or a ford is the gap the outpost keeps. */
+/** Rows along the road each way from the centre (the footprint's own among them): 4, 9 rows for a 3 x 3. */
+export const BAND = 4;
+/** Cells walked out to each side of the road's centre line in a row. */
+export const SIDE = 8;
+/** The widest narrows (10 a straight cell, 14 a diagonal one): 9 straight cells, the footprint and 3 each side. */
+export const NARROW = 90;
+/** A bridge or ford on the road within this many cells of the footprint: a bridge head. */
+export const BRIDGE = 2;
+/** A bridge or ford within this many cells (Chebyshev) of the centre: the outpost faces it (rule 0). */
 export const CROSS = 5;
-/** Cells a line is walked each way before it counts as open. */
-export const REACH = 10;
-/** Cells out of the centre each way at which the walking distances from home are compared. */
-export const DOOR = 3;
-/** Of a line's three (the footprint's), how many must be closed both ways, the centre one among them. */
-export const NEED = 2;
-/** The widest gap that counts, in cells across the centre line (its own among them): wider is open ground. */
-export const WIDE = 12;
 
-/** Is facing `dir` one the rules allow (0-15, OUTPOST_FACING.dirs of them)? */
-export function validFacing(dir: unknown): boolean {
-  if (!Number.isInteger(dir) || (dir as number) < 0 || (dir as number) > 15) return false;
-  return (dir as number) % (16 / OUTPOST_FACING.dirs) === 0;
-}
+export type FacingReason = "bridge" | "narrow" | "open";
 
-/** What `autoFacing` saw, for the measuring tool (tools, tests): each canonical line's width, closed or not. */
+/** What `facingOn` saw (the client's label, the tools, the tests). */
 export interface FacingWhy {
   facing: number;
-  /** "crossing": facing a bridge or ford (or its back to it); "gap": across a closed line; "open": its back to home. */
-  kind: "crossing" | "gap" | "open";
-  /** By canonical line 0-3 (DIR8 index of one of its two ways): width (10 a straight cell), or -1 when open. */
+  reason: FacingReason;
+  /** By canonical road 0-3 (the DIR8 index of one of its ways): its width, or -1 when it is no road. */
   widths: number[];
-  /** The canonical line the wall runs along (a gap), else -1. */
-  line: number;
+  /** The canonical road taken (0-3), or -1 on open ground. */
+  road: number;
+}
+
+/** Is facing `dir` one the rules allow (0-7, OUTPOST_FACING.dirs of them: 8 all, 4 the even ones)? */
+export function validFacing(dir: unknown): boolean {
+  if (!Number.isInteger(dir) || (dir as number) < 0 || (dir as number) > 7) return false;
+  return (dir as number) % (8 / OUTPOST_FACING.dirs) === 0;
 }
 
 /**
- * The way an outpost of player `owner` with its `size` x `size` footprint at (x, y) faces (0-15, dir16), picked from
- * the ground; `why` gets what it saw.
+ * The way an outpost with its `size` x `size` footprint at (x, y) faces (0-7), from the ground `terrain` (n x n Terrain
+ * values, row by row), the builder's frame and its main city's centre `home`; `why` gets what it saw. Pure.
  */
-export function autoFacing(w: World, owner: number, x: number, y: number, size: number, why?: FacingWhy): number {
-  const f: Frame = w.map.frames[owner];
-  const n = w.size;
+export function facingOn(terrain: ArrayLike<number>, n: number, f: Frame, x: number, y: number, size: number, home: { x: number; y: number }, why?: FacingWhy): number {
   const order = stepOrder(f);
   const c = footprintCentre(f, x, y, size);
-  const home = spawnCentre(f, w.map.spawns[owner]);
+  const open = (cx: number, cy: number) => cx >= 0 && cy >= 0 && cx < n && cy < n && walkableTerrain(terrain[cy * n + cx]);
+  const vx = c.x - home.x;
+  const vy = c.y - home.y;
+  const half = size >> 1;
+  const band = half + BAND - 1;
   // 0. A crossing near by: the nearest cell (ties: lower canonical v, then u).
   let cross = -1;
   let crossD = 0;
@@ -68,7 +80,7 @@ export function autoFacing(w: World, owner: number, x: number, y: number, size: 
   let crossV = 0;
   for (let cy = Math.max(0, c.y - CROSS); cy <= Math.min(n - 1, c.y + CROSS); cy++) {
     for (let cx = Math.max(0, c.x - CROSS); cx <= Math.min(n - 1, c.x + CROSS); cx++) {
-      if (!crossingTerrain(w.map.terrain[cy * n + cx])) continue;
+      if (!crossingTerrain(terrain[cy * n + cx])) continue;
       const d = (cx - c.x) * (cx - c.x) + (cy - c.y) * (cy - c.y);
       const q = toCanon(f, cx, cy);
       if (cross < 0 || d < crossD || (d === crossD && (q.v < crossV || (q.v === crossV && q.u < crossU)))) {
@@ -80,77 +92,88 @@ export function autoFacing(w: World, owner: number, x: number, y: number, size: 
     }
   }
   if (cross >= 0) {
-    const dist = homeDistances(w, home.x, home.y);
     const kx = cross % n;
     const ky = (cross - kx) / n;
-    const behind = dist[cross] >= 0 && dist[c.y * n + c.x] >= 0 && dist[cross] < dist[c.y * n + c.x];
+    const behind = (kx - c.x) * vx + (ky - c.y) * vy < 0;
     const facing = behind ? awayFrom(f, c.x - kx, c.y - ky) : awayFrom(f, kx - c.x, ky - c.y);
-    if (why !== undefined) Object.assign(why, { facing, kind: "crossing", widths: [-1, -1, -1, -1], line: -1 });
+    if (why !== undefined) Object.assign(why, { facing, reason: "bridge", widths: [-1, -1, -1, -1], road: -1 });
     return facing;
   }
-  const blocked = (cx: number, cy: number) => cx < 0 || cy < 0 || cx >= n || cy >= n || !walkableTerrain(w.map.terrain[cy * n + cx]);
-  // A line's walk from (sx, sy) along real DIR8 way d: cells walked, and whether it met ground nobody walks.
-  const walk = (sx: number, sy: number, d: number) => {
-    let k = 0;
-    for (; k < REACH; k++) if (blocked(sx + DIR8_DX[d] * (k + 1), sy + DIR8_DY[d] * (k + 1))) return { cells: k, closed: true };
-    return { cells: k, closed: false };
-  };
-  // Canonical lines: straight ones first (0 east-west, 2 north-south), then the diagonals (1, 3).
-  const lines = OUTPOST_FACING.dirs === 4 ? [0, 2] : [0, 2, 1, 3];
+  // Canonical roads: straight ones first (0 east-west, 2 north-south), then the diagonals (1, 3).
+  const roads = OUTPOST_FACING.dirs === 4 ? [0, 2] : [0, 2, 1, 3];
   const widths = [-1, -1, -1, -1];
+  // Road a nearer main city -> outpost than road b: |cos| compared without roots, dot^2 / |road|^2.
+  const nearer = (a: number, b: number) => {
+    const da = DIR8_DX[order[a]] * vx + DIR8_DY[order[a]] * vy;
+    const db = DIR8_DX[order[b]] * vx + DIR8_DY[order[b]] * vy;
+    return da * da * (b % 2 === 1 ? 2 : 1) > db * db * (a % 2 === 1 ? 2 : 1);
+  };
   let best = -1;
-  for (const a of lines) {
-    const d1 = order[a];
-    const d2 = order[a + 4];
-    const across = order[(a + 2) % 8];
-    let width = 0;
-    let shut = 0;
-    let centre = false;
-    for (let o = -1; o <= 1; o++) {
-      const sx = c.x + DIR8_DX[across] * o;
-      const sy = c.y + DIR8_DY[across] * o;
-      const p = walk(sx, sy, d1);
-      const q = walk(sx, sy, d2);
-      if (p.closed && q.closed) {
-        shut++;
-        if (o === 0) centre = true;
+  for (const a of roads) {
+    const r = order[a];
+    const p = order[(a + 2) % 8];
+    const q = order[(a + 6) % 8];
+    let width = Number.MAX_SAFE_INTEGER;
+    let road = true;
+    // From the centre out each way along the road, as far as the band or the first cell on its centre line nobody walks
+    // (the footprint's own rows must all be open: else it is no road).
+    for (const way of [1, -1]) {
+      for (let k = 0; k <= band; k++) {
+        if (way === -1 && k === 0) continue;
+        const s = way * k;
+        const rx = c.x + DIR8_DX[r] * s;
+        const ry = c.y + DIR8_DY[r] * s;
+        if (!open(rx, ry)) {
+          if (k <= half) road = false;
+          break;
+        }
+        let left = 0;
+        while (left < SIDE && open(rx + DIR8_DX[p] * (left + 1), ry + DIR8_DY[p] * (left + 1))) left++;
+        let right = 0;
+        while (right < SIDE && open(rx + DIR8_DX[q] * (right + 1), ry + DIR8_DY[q] * (right + 1))) right++;
+        width = Math.min(width, (left + right + 1) * DIR8_COST[p]);
       }
-      if (o === 0) width = (p.cells + q.cells) * DIR8_COST[d1];
     }
-    if (!centre || shut < NEED || width > WIDE * DIR8_COST[d1] - DIR8_COST[d1]) continue;
+    if (!road) continue;
     widths[a] = width;
-    if (best < 0 || width < widths[best]) best = a;
+    if (width > NARROW) continue;
+    if (best < 0 || width < widths[best] || (width === widths[best] && nearer(a, best))) best = a;
   }
-  // The two ways across the wall (canonical), the doorway's way: the one farther from home is out.
   let facing: number;
+  let reason: FacingReason;
   if (best >= 0) {
-    const outA = order[(best + 2) % 8];
-    const outB = order[(best + 6) % 8];
-    const dist = homeDistances(w, home.x, home.y);
-    const at = (d: number) => {
-      let k = DOOR;
-      while (k > 0 && blocked(c.x + DIR8_DX[d] * k, c.y + DIR8_DY[d] * k)) k--;
-      return dist[(c.y + DIR8_DY[d] * k) * n + c.x + DIR8_DX[d] * k];
-    };
-    const a = at(outA);
-    const b = at(outB);
-    // Unreached (-1) counts as farthest; equal: its back to home, then the lower canonical way.
-    const far = (v: number) => (v < 0 ? 0x7fffffff : v);
-    let out = far(a) > far(b) ? outA : far(b) > far(a) ? outB : -1;
-    if (out < 0) {
-      const dot = (d: number) => DIR8_DX[d] * (c.x - home.x) + DIR8_DY[d] * (c.y - home.y);
-      out = dot(outB) > dot(outA) ? outB : outA;
+    const r = order[best];
+    const dot = DIR8_DX[r] * vx + DIR8_DY[r] * vy;
+    facing = dot >= 0 ? r : order[best + 4];
+    // A bridge head: a crossing on the road within BRIDGE cells of the footprint (the footprint's own width across).
+    reason = "narrow";
+    const p = order[(best + 2) % 8];
+    for (let s = -(half + BRIDGE); s <= half + BRIDGE && reason === "narrow"; s++) {
+      for (let o = -half; o <= half; o++) {
+        const bx = c.x + DIR8_DX[r] * s + DIR8_DX[p] * o;
+        const by = c.y + DIR8_DY[r] * s + DIR8_DY[p] * o;
+        if (bx >= 0 && by >= 0 && bx < n && by < n && crossingTerrain(terrain[by * n + bx])) {
+          reason = "bridge";
+          break;
+        }
+      }
     }
-    facing = out * 2;
   } else {
-    facing = awayFrom(f, c.x - home.x, c.y - home.y);
+    facing = awayFrom(f, vx, vy);
+    reason = "open";
   }
-  if (why !== undefined) Object.assign(why, { facing, kind: best >= 0 ? "gap" : "open", widths, line: best });
+  if (why !== undefined) Object.assign(why, { facing, reason, widths, road: best });
   return facing;
 }
 
+/** facingOn for player `owner` of a game: the map's ground, its frame, its main city. */
+export function autoFacing(w: World, owner: number, x: number, y: number, size: number, why?: FacingWhy): number {
+  const f = w.map.frames[owner];
+  return facingOn(w.map.terrain, w.size, f, x, y, size, spawnCentre(f, w.map.spawns[owner]), why);
+}
+
 /**
- * The way (dir16, OUTPOST_FACING.dirs of them) nearest the real vector (dx, dy), sectors split by integer tests in
+ * The way (0-7, OUTPOST_FACING.dirs of them) nearest the real vector (dx, dy), sectors split by integer tests in
  * canonical coordinates (8 ways: tan 22.5 ~ 70 / 169), ties to the lower canonical way. (0, 0): canonical east.
  */
 export function awayFrom(f: Frame, dx: number, dy: number): number {
@@ -169,60 +192,10 @@ export function awayFrom(f: Frame, dx: number, dy: number): number {
   } else {
     i = u > 0 ? (v > 0 ? 1 : 7) : v > 0 ? 3 : 5;
   }
-  return stepOrder(f)[i] * 2;
+  return stepOrder(f)[i];
 }
 
-/**
- * Walking distance over the ground from (hx, hy) to every cell, -1 where none: 8 neighbours, 10 a straight step and 14 a
- * diagonal one, no diagonal step past ground nobody walks (Dial's buckets: integers only, the same on every engine).
- */
-export function homeDistances(w: World, hx: number, hy: number): Int32Array {
-  const n = w.size;
-  const t = w.map.terrain;
-  const dist = new Int32Array(n * n).fill(-1);
-  const open = (x: number, y: number) => x >= 0 && y >= 0 && x < n && y < n && walkableTerrain(t[y * n + x]);
-  const ring: number[][] = [];
-  for (let k = 0; k < 15; k++) ring.push([]);
-  const start = hy * n + hx;
-  dist[start] = 0;
-  ring[0].push(start);
-  let pending = 1;
-  for (let d = 0; pending > 0; d++) {
-    const bucket = ring[d % 15];
-    while (bucket.length > 0) {
-      const i = bucket.pop()!;
-      pending--;
-      if (dist[i] !== d) continue;
-      const x = i % n;
-      const y = (i - x) / n;
-      for (let k = 0; k < 8; k++) {
-        const nx = x + DIR8_DX[k];
-        const ny = y + DIR8_DY[k];
-        if (!open(nx, ny) || ((k & 1) === 1 && (!open(nx, y) || !open(x, ny)))) continue;
-        const nd = d + DIR8_COST[k];
-        const j = ny * n + nx;
-        if (dist[j] >= 0 && dist[j] <= nd) continue;
-        dist[j] = nd;
-        ring[nd % 15].push(j);
-        pending++;
-      }
-    }
-  }
-  return dist;
-}
-
-/** Real vector of facing `dir` (dir16, even) as a DIR8 step: for tools and tests. */
+/** Real vector of facing `dir` (0-7) as a DIR8 step: for tools and tests. */
 export function facingStep(dir: number): { dx: number; dy: number } {
-  return { dx: DIR8_DX[(dir >> 1) & 7], dy: DIR8_DY[(dir >> 1) & 7] };
-}
-
-/** canon(dir): the canonical image of a real facing in frame f (tests). */
-export function canonFacing(f: Frame, dir: number): number {
-  const s = facingStep(dir);
-  const a = toCanon(f, s.dx, s.dy);
-  const o = toCanon(f, 0, 0);
-  const du = a.u - o.u;
-  const dv = a.v - o.v;
-  for (let k = 0; k < 8; k++) if (DIR8_DX[k] === du && DIR8_DY[k] === dv) return k * 2;
-  return 0;
+  return { dx: DIR8_DX[dir & 7], dy: DIR8_DY[dir & 7] };
 }

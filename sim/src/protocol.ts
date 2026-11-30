@@ -376,8 +376,8 @@ export const BuildingField = {
    */
   posted: 15,
   /**
-   * The way an outpost faces (D-165, while `features.outpostFacing`): 0-15 as UnitField.facing (0 east, clockwise),
-   * `Rules.outpost.facings` of them used; everyone who sees it (or remembers it) sees it. 0 for every other building.
+   * The way an outpost faces (D-165, while `features.outpostFacing`): 0-7, 45 degrees a step (0 east, clockwise; y
+   * points down; UnitField.facing / 2), `Rules.outpost.facings` of them used; everyone who sees it (or remembers it) sees it. 0 for every other building.
    */
   facing: 16,
 } as const;
@@ -920,8 +920,8 @@ export interface Rules {
    * `chase`; holding, they chase whoever hits them up to `chase`.
    */
   /**
-   * `facings` (D-165, while `features.outpostFacing`): how many ways an outpost may face, 8 (BuildingField.facing even) or
-   * 4 (multiples of 4). Absent: outposts do not turn.
+   * `facings` (D-165, while `features.outpostFacing`): how many ways an outpost may face, 8 (BuildingField.facing 0-7)
+   * or 4 (the even ones). Absent: outposts do not turn.
    */
   outpost?: { slots: number; reach: number; chase: number; poke?: number; ranged?: [number, number]; melee?: [number, number]; facings?: number };
   /** By TownSize (round 7). */

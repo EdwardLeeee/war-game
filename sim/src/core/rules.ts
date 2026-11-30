@@ -223,7 +223,7 @@ export function rules(map?: { towerSize?: number; tutorial?: unknown } & Partial
       slots: OUTPOST.slots, reach: OUTPOST.reach, chase: OUTPOST.chase, poke: OUTPOST_HIDE.on ? OUTPOST_HIDE.poke : 1,
       ranged: OUTPOST_HIDE.on ? [OUTPOST_HIDE.rangedNum, OUTPOST_HIDE.rangedDen] : [1, 1], melee: OUTPOST_HIDE.on ? [OUTPOST_HIDE.meleeNum, OUTPOST_HIDE.meleeDen] : [1, 1],
       // D-165: how many ways an outpost may face, only while OUTPOST_FACING is on (absent: one, as before).
-      ...(OUTPOST_FACING.on ? { facings: OUTPOST_FACING.dirs } : {}),
+      ...(OUTPOST.on && OUTPOST_FACING.on ? { facings: OUTPOST_FACING.dirs } : {}),
     },
     towns: [TownSize.Small, TownSize.Large].map((size) => townInfo(size, map)),
     plunderRecovery: { startPermille: PLUNDER_RECOVERY.on ? PLUNDER_RECOVERY.startPermille : 1000, ticks: PLUNDER_RECOVERY.ticks },
@@ -477,8 +477,9 @@ export const OWN_PASS = { on: true };
 export const OUTPOST_HIDE = { on: true, size: 3, hp: 1500, cost: cost(0, 90), slots: 9, poke: 2, rangedNum: 1, rangedDen: 5, meleeNum: 1, meleeDen: 3 };
 /**
  * Which way an outpost faces (D-165; the user 2026-11-27: 「你哨所的角度都一樣，其實應該要應對關口的位置轉向」, chose
- * 「先自動轉，不滿意再自己轉」 and 「蓋好也能轉」): Building.facing, 0-15 as a unit's facing (dir16: 0 east, clockwise), of
- * which `dirs` are used (8: the even ones, 4: multiples of 4; R27 picks). `build` may give it (`dir`), else the
+ * 「先自動轉，不滿意再自己轉」 and 「蓋好也能轉」; R27: 8 ways, drawn shrunk into its 3 x 3 when diagonal): Building.facing,
+ * 0-7, a DIR8 way (0 east, clockwise, 45 degrees a step), of which `dirs` are used (8: all, the user's R27 choice; 4: the
+ * even ones). `build` may give it (`dir`), else the
  * simulation picks it from the ground (core/facing.ts: the wall across the narrowest gap, its doorway along the way out;
  * on open ground, the back to its own main city); `face` turns an own outpost, going up or done. Only the screen reads
  * it: the 3 x 3 footprint blocks as before, its owner's units walk through as before. Off: every facing 0, `face` and a

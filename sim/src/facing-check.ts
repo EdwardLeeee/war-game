@@ -22,7 +22,7 @@
 // facing-sheet.py.
 
 import { writeFileSync } from "node:fs";
-import { autoFacing, CROSS, type FacingWhy } from "./core/facing.ts";
+import { autoFacing, type FacingWhy } from "./core/facing.ts";
 import { DIR8_DX, DIR8_DY, Rng } from "./core/fixed.ts";
 import { Game } from "./core/game.ts";
 import { OUTPOST_FACING } from "./core/rules.ts";
@@ -35,6 +35,8 @@ const OPEN = 6;
 const ROAD = 4;
 const LEFT = 2;
 const NARROW = 9;
+/** Cells (Chebyshev) round a crossing left to the crossings' own check. */
+const CROSS = 5;
 const CROP = 15;
 
 const arg = (k: string, d: string) => {
@@ -146,11 +148,11 @@ games.forEach(({ name, g }, gi) => {
       outDeg = a >= b ? roadDeg : roadDeg + 180;
     }
     outDeg = ((outDeg % 360) + 360) % 360;
-    const off = angleDiff(facing * 22.5, outDeg);
-    const wallLine = ((facing + 4) % 16) % 8;
+    const off = angleDiff(facing * 45, outDeg);
+    const wallLine = ((facing * 2 + 4) % 16) % 8;
     const lineOff = Math.min((wallLine - narrow + 8) % 8, (narrow - wallLine + 8) % 8);
     let left = 0;
-    const along = facing >> 1;
+    const along = facing;
     for (const d of [(along + 2) % 8, (along + 6) % 8]) {
       for (let s = 2; s < 14; s++) {
         if (!walkable(cx + DIR8_DX[d] * s, cy + DIR8_DY[d] * s)) break;
@@ -297,5 +299,5 @@ const wrong = placed.filter((p) => !p.ok);
 console.log(`\n### 算錯的 ${wrong.length} 座\n`);
 console.log("| # | 地圖 | 類 | 誰的 | 左上 | 朝向 | 往外 | 為什麼算錯 |");
 console.log("|---|---|---|---|---|---|---|---|");
-wrong.forEach((p, i) => console.log(`| ${i + 1} | ${p.map} | ${LABEL[p.how]} | ${p.owner === 0 ? "玩家 0" : "玩家 1"} | (${p.x}, ${p.y}) | ${way(p.facing * 22.5)} | ${way(p.outDeg)} | ${p.why} |`));
+wrong.forEach((p, i) => console.log(`| ${i + 1} | ${p.map} | ${LABEL[p.how]} | ${p.owner === 0 ? "玩家 0" : "玩家 1"} | (${p.x}, ${p.y}) | ${way(p.facing * 45)} | ${way(p.outDeg)} | ${p.why} |`));
 if (out !== "") writeFileSync(out, JSON.stringify({ dirs: OUTPOST_FACING.dirs, crop: CROP, tol: TOL, placed }));
