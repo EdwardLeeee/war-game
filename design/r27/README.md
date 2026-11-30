@@ -15,6 +15,18 @@
 
 實作規格（給 client、core）：`spec.md`。使用者 2026-11-27 選了 B 八方向、斜放縮小、介面照稿。
 
+## 正式圖（art-v7.12）
+
+- 哨所每個文化 8 個朝向，每個朝向 6 個狀態加 2 張前面那層，共 128 張。格式見 `design/b1/atlas-buildings.md` 第 15 節。
+- 檢查板 R27-04（`common/facings_board.py`）從打包好的圖集照 client 的畫法畫：
+  - `R27-04-正式圖-東陸-八朝向-phone`、`-西陸-`：每個朝向的 6 個狀態，蓋好和受損的牆頂站 6 名，前面那層蓋在上面；
+  - `R27-04-正式圖-牆頂的兵-phone`：16 個朝向的蓋好，原尺寸。
+
+```
+gh run download <buildings-atlas run> -n production-buildings -D <資料夾>
+python3 design/r27/common/facings_board.py <資料夾>/atlas_x3 design/r27/build/boards
+```
+
 ## 發現
 
 門洞前後貫穿，兩面一樣，所以轉 180° 只差旗子插在哪個角：A 的四個方向只有 2 種樣子，B 的八個方向只有 4 種樣子。方向那組照 ceo 2026-11-27 定的，每種樣子一張，每張附轉 180° 的小圖。

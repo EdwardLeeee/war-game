@@ -204,8 +204,12 @@ final class SmokeUITests: XCTestCase {
         // The page's whole account, written at the end of each step (client, 2026-11-27): which boxes
         // moved and by how much, where each tap landed, whether the reaction was right.
         let detail = first(.staticText, "label BEGINSWITH %@", "stable-detail ")
-        let readDetail = { (when: String) in
-            if detail.exists { self.log("STABLE detail \(when): \(detail.label)") }
+        // With both lines' lengths (ceo 2026-11-30): does the text XCUITest reads each step grow, and
+        // the taps slow with it (run 46116501545: slow taps after step 100)?
+        let readDetail = { (when: String, line: String) in
+            let d = detail.exists ? detail.label : ""
+            self.log("STABLE size \(when): stable-buttons \(line.count) chars, stable-detail \(d.count) chars")
+            if !d.isEmpty { self.log("STABLE detail \(when): \(d)") }
         }
         let skipped = Quiescence.skip()
         log("STABLE taps without waiting for the app to go quiet: \(skipped.isEmpty ? "not available, taps wait" : skipped.joined(separator: ", "))")
@@ -221,14 +225,14 @@ final class SmokeUITests: XCTestCase {
             let label = line.label
             guard let s = stable(label) else { throw stop("unreadable stable-buttons line: \(label)") }
             if s.done {
-                readDetail("at the end")
+                readDetail("at the end", label)
                 log("STABLE \(label)")
                 shot("stable-done")
                 if !s.ok { XCTFail("按鈕不動: \(label)") }
                 return
             }
             if s.step != seenStep {
-                if seenStep >= 0 { readDetail("after step \(seenStep)") }
+                if seenStep >= 0 { readDetail("after step \(seenStep)", label) }
                 seenStep = s.step
             }
             let ask = s.next.map { n in n.seq.map { "seq \($0)" } ?? "step \(s.step)" }

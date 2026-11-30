@@ -56,9 +56,18 @@ def v7_outpost(root, c="E", look="done", front=False):
         O.lib.empty(f"stand_at_{k}", parent=root, loc=at)
     if front:
         castle.front_only(root, [list(s) for s in spots], z)
-        for ob in O.kit.parts_under(root):           # the flag never in front (its pole was left out: it floated, r2)
-            if ob.name.startswith("a_flag"):
-                ob["back_holdout"] = True
+        # the flag not in front (front_only took part of it: its pole was left out, it floated, r2), but all of it when
+        # it stands nearer the camera than every man on the walk (art-v7.12: R27's facings 5-7 turn the camera so that
+        # its corner is the near one, and the client draws the men over the piece, the flag with it). Its nearest part
+        # (the pole: the cloth's box reaches back over the walk) taken along the camera's way, as the spots are; the
+        # boxes are the world's, the root unturned and unscaled here.
+        flag = [ob for ob in O.kit.parts_under(root) if ob.name.startswith("a_flag")]
+        boxes = [states._bbox(ob) for ob in flag]
+        depth = min((((b[0] + b[3]) / 2) * fx + ((b[1] + b[4]) / 2) * fy for b in boxes), default=0.0)
+        near = bool(boxes) and depth < min(s[0] * fx + s[1] * fy for s in spots) - 0.05
+        print(f"FLAG {'in front' if near else 'behind'}: depth {depth:.2f}, nearest man {min(s[0] * fx + s[1] * fy for s in spots):.2f}")
+        for ob in flag:
+            ob["back_holdout"] = not near
 
 
 FOOTPRINT = {"v7_outpost": (3, 3)}
