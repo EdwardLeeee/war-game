@@ -55,18 +55,25 @@ status=$?
 echo "xcodebuild test: exit ${status} after $((SECONDS - start)) s (build and test)"
 grep -E '^SMOKE |error:|Test Case .*(passed|failed)|XCTAssert|\*\* TEST' "${out}/xcodebuild.log" | tail -n 80
 grep -o 'SMOKE .*' "${out}/xcodebuild.log" >"${out}/smoke.txt" || true
-# The tests' "WARNING:" lines (a tap the page never got, then one that went on; a Home press
-# that took over 5 s: ceo 2026-12-01) as the run's warnings, into warnings.txt too; they do not fail
-# it. A slow press's with the runner's memory then (memory.txt, by its "press at"). warn <file>
+# The tests' "WARNING:" lines (a tap that never reached the page or never became a click, then one
+# that went on; a Home press over 5 s: ceo 2026-12-01) as the run's warnings, into warnings.txt too;
+# they do not fail it. A line with "(at <ms>)" gets the runner's memory then (memory.txt), and so do
+# the "FINDING:" lines that carry it (two taps neither a click), as ::error notes. warn <file>
 warn() {
-    grep -o 'WARNING: .*' "$1" 2>/dev/null | while IFS= read -r w; do
-        at=$(printf '%s' "${w}" | sed -nE 's/.*press at ([0-9]+).*/\1/p')
+    grep -oE '(WARNING|FINDING): .*' "$1" 2>/dev/null | while IFS= read -r w; do
+        at=$(printf '%s' "${w}" | sed -nE 's/.*\(at ([0-9]{13})\).*/\1/p')
+        case "${w}" in FINDING:*) [ -n "${at}" ] || continue ;; esac
         if [ -n "${at}" ]; then
             m=$(awk -v t=$((at / 1000 + 10)) '$1 <= t { last = "swap used " $2 ", free " $3 "%" } END { print last }' "${out}/memory.txt" 2>/dev/null)
             w="${w}; the runner then: ${m:-no reading}"
         fi
-        echo "::warning::${w}"
-        echo "${w}" >>"${out}/warnings.txt"
+        case "${w}" in
+        FINDING:*) echo "::error::${w}" ;;
+        *)
+            echo "::warning::${w}"
+            echo "${w}" >>"${out}/warnings.txt"
+            ;;
+        esac
     done
 }
 warn "${out}/smoke.txt"

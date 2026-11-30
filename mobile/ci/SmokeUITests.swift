@@ -329,12 +329,12 @@ final class SmokeUITests: XCTestCase {
 
     /// Presses Home: the time it was pressed and the time the call came back, in epoch ms. A call
     /// over 5 s (the simulator's, on a runner short of memory: run 46487201165, trip 10, 5.8 s) is a
-    /// WARNING only; smoke.sh adds the runner's memory then, by "press at".
+    /// WARNING only; smoke.sh adds the runner's memory then, by its "(at <ms>)".
     private func pressHome(_ tag: String) -> (press: Int64, pressed: Int64) {
         let press = epochMs()
         XCUIDevice.shared.press(.home)
         let pressed = epochMs()
-        if pressed - press > 5000 { log("WARNING: \(tag): the Home press took \(pressed - press) ms (press at \(press))") }
+        if pressed - press > 5000 { log("WARNING: \(tag): the Home press took \(pressed - press) ms (at \(press))") }
         return (press, pressed)
     }
 
@@ -389,13 +389,50 @@ final class SmokeUITests: XCTestCase {
         label.components(separatedBy: "\"").filter { $0.hasPrefix("tap ") && (Int64($0.split(separator: " ").last ?? "") ?? 0) >= since }
     }
 
+    /// What the page made of a tap on 繼續, from mobile-diag's "tap <type> <label> <t>" lines at or
+    /// after `since`: a click; a press that never became one (ceo 2026-12-01: release run 46522137398,
+    /// pointerdowns on 繼續 and no click, on a runner short of memory); or no tap at all.
+    private enum TapSeen {
+        case click(String)
+        case pressOnly(String)
+        case none(String)
+
+        /// What it was, for the log and the findings.
+        var said: String {
+            switch self {
+            case let .click(seen): return "the page got a click on 繼續 (\(seen))"
+            case let .pressOnly(seen): return "the tap never became a click on the page (\(seen))"
+            case let .none(seen): return "the tap never reached the page (\(seen))"
+            }
+        }
+
+        var clicked: Bool {
+            if case .click = self { return true }
+            return false
+        }
+    }
+
+    private func tapSeen(_ label: String, since: Int64) -> TapSeen {
+        let taps = pageTaps(label, since: since)
+        let seen = taps.isEmpty ? "no tap at all" : taps.joined(separator: ", ")
+        let on = taps.filter { $0.contains("繼續") }
+        let time = { (type: String) -> Int64? in on.first { $0.hasPrefix("tap \(type) ") }.flatMap { Int64($0.split(separator: " ").last ?? "") } }
+        if time("click") != nil { return .click(seen) }
+        if let down = time("pointerdown") {
+            let up = time("pointerup").map { "up \($0 - down) ms after down" } ?? "no pointerup"
+            let cancel = time("pointercancel").map { ", pointercancel \($0 - down) ms after down" } ?? ", no pointercancel"
+            return .pressOnly("\(up)\(cancel); \(seen)")
+        }
+        return .none(seen)
+    }
+
     /// Taps 繼續 and checks the game goes on within 5 s (ceo 2026-12-01: run 46433051004's main
     /// smoke test tapped 繼續 and the game stayed paused for 10 minutes). A tap that does nothing is
-    /// told by mobile-diag's "tap" lines: the page got it, or not; then one more tap, never quietly.
-    /// Judged (ceo 2026-12-01): the page got a tap on 繼續 and the game did not go on, either tap: a
-    /// finding. The first tap never reaching the page and the second going on: a warning only (a
-    /// "WARNING:" line; smoke.sh makes it a ::warning and lists it in the Summary), the simulator's.
-    /// Both never reaching it: a finding. Returns the taps made.
+    /// told by mobile-diag's "tap" lines (TapSeen); then one more tap, never quietly. Judged (ceo
+    /// 2026-12-01): a click on 繼續 and the game not going on, either tap: a finding, our bug. A first
+    /// tap that never reached the page or never became a click, and the second going on: a warning
+    /// only, the simulator's. Both taps so: a finding. The warnings and those findings carry
+    /// "(at <ms>)", for smoke.sh to add the runner's memory then. Returns the taps made.
     @discardableResult
     private func tapResume(_ tag: String, _ resume: XCUIElement) -> Int {
         let t = epochMs()
@@ -404,24 +441,20 @@ final class SmokeUITests: XCTestCase {
             log("\(tag): tapped 繼續, going on (1 tap)")
             return 1
         }
-        let taps = pageTaps(diagLine("\(tag) 繼續 did nothing"), since: t - 500)
-        let got = taps.contains { $0.contains("繼續") }
-        let seen = taps.isEmpty ? "no tap at all" : taps.joined(separator: ", ")
-        log("\(tag): tapped 繼續, still paused after 5 s; the page \(got ? "got the tap" : "got no tap on 繼續") (\(seen))")
-        if got { findings.append("\(tag): the page got the tap on 繼續 and the game did not go on (\(seen))") }
+        let first = tapSeen(diagLine("\(tag) 繼續 did nothing"), since: t - 500)
+        log("\(tag): tapped 繼續, still paused after 5 s; \(first.said)")
+        if first.clicked { findings.append("\(tag): \(first.said) and the game did not go on") }
         let t2 = epochMs()
         resume.tap()
         let again = goesOn(resume, within: 5)
-        let taps2 = pageTaps(diagLine("\(tag) 繼續 again"), since: t2 - 500)
-        let got2 = taps2.contains { $0.contains("繼續") }
-        let seen2 = taps2.isEmpty ? "no tap at all" : taps2.joined(separator: ", ")
-        log("\(tag): tapped 繼續 again: \(again ? "going on" : "still paused") (2 taps); the page \(got2 ? "got the tap" : "got no tap on 繼續") (\(seen2))")
+        let second = tapSeen(diagLine("\(tag) 繼續 again"), since: t2 - 500)
+        log("\(tag): tapped 繼續 again: \(again ? "going on" : "still paused") (2 taps); \(second.said)")
         if again {
-            if !got { log("WARNING: \(tag): the first tap on 繼續 never reached the page; the second went on") }
-        } else if got2 {
-            findings.append("\(tag): the page got the second tap on 繼續 and the game did not go on (\(seen2))")
-        } else if !got {
-            findings.append("\(tag): two taps on 繼續, neither reached the page")
+            if !first.clicked { log("WARNING: \(tag): first tap on 繼續: \(first.said); the second went on (at \(t))") }
+        } else if second.clicked {
+            findings.append("\(tag): second tap: \(second.said) and the game did not go on")
+        } else if !first.clicked {
+            findings.append("\(tag): two taps on 繼續, neither a click: \(first.said); then \(second.said) (at \(t2))")
         }
         return 2
     }

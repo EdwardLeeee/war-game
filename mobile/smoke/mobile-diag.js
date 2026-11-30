@@ -100,7 +100,7 @@
   // each with Date.now() (the simulator shares the Mac's clock with the XCUITest):
   //   "app-away <t>"      the app's willResignActive event (SceneDelegate, #590)
 //   "clock <event> <s> <t>"   the HUD's game time in seconds as app-away, hidden or pagehide came
-//   "tap <type> <label> <t>"  a pointerdown or click while 繼續 is on screen
+//   "tap <type> <label> <t>"  a pointerdown, pointerup, pointercancel or click while 繼續 is on screen
   //   "pause <t>" / "resume <t>"   Capacitor's (scene didEnterBackground / willEnterForeground)
   //   "hidden <t>" / "visible <t>" / "pagehide <t>" / "blur <t>" / "focus <t>"
   //   "start <tick> <t>", "saved <tick> <t>"   the kept game's tick, watched for 20 s from a leave
@@ -178,7 +178,9 @@
     const e = target.closest("button,[role=button],a") ?? target;
     return ((e.getAttribute("aria-label") ?? e.textContent ?? "").replace(/\s+/g, "") || e.tagName).slice(0, 16);
   };
-  for (const type of ["pointerdown", "click"]) {
+  // pointerup and pointercancel too (ceo 2026-12-01: release run 46522137398 had pointerdowns on
+  // 繼續 that never became a click).
+  for (const type of ["pointerdown", "pointerup", "pointercancel", "click"]) {
     addEventListener(type, (e) => {
       if (resumeShown()) record(`tap ${type} ${tapLabel(e.target)} ${Date.now()}`);
     }, true);
