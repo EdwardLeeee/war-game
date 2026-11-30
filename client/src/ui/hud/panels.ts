@@ -247,6 +247,18 @@ export function orderNowText(counts: Record<OrderState, number>): string {
   return `目前：${parts.join("、")}`;
 }
 
+/**
+ * A group's name with its count in a box two digits wide, the button after it not moved as the count changes (ceo
+ * 2026-12-01: the app's 「沒編隊的 1 名」 → 「2 名」 moved 召回 2 px; one digit more, 7). The digits are tabular-nums (r6.css).
+ */
+function groupName(parent: HTMLElement, before: string, n: number, after: string): HTMLElement {
+  const name = el("span", parent, "keep-group-name");
+  name.append(before);
+  el("span", name, "num2", String(n));
+  name.append(after);
+  return name;
+}
+
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, parent: HTMLElement, cls = "", text = ""): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls !== "") e.className = cls;
@@ -1290,13 +1302,13 @@ export class SelectionInfo {
           hideGroups.replaceChildren();
           for (const g of groups) {
             const name = g.group === null ? `沒編隊的 ${g.ids.length} 名` : `編隊 ${g.group + 1} 的 ${g.ids.length} 名`;
-            el("span", hideGroups, "keep-group-name", name);
+            groupName(hideGroups, g.group === null ? "沒編隊的 " : `編隊 ${g.group + 1} 的 `, g.ids.length, " 名");
             button(hideGroups, "召回", "", () => this.host.buildingRecall(id, g.ids), "chip secondary").setAttribute("aria-label", `${name}召回`);
           }
           if (keep) {
             const held = el("span", hideGroups, "keep-group-held");
             held.setAttribute("aria-hidden", "true");
-            el("span", held, "keep-group-name", `沒編隊的 ${coming} 名`);
+            groupName(held, "沒編隊的 ", coming, " 名");
             const b = button(held, "召回", "", () => {}, "chip secondary");
             b.disabled = true;
             b.tabIndex = -1;
@@ -1363,7 +1375,7 @@ export class SelectionInfo {
         whose.hidden = groups.length === 0;
         for (const g of groups) {
           const entry = el("span", whose, "keep-group");
-          el("span", entry, "keep-group-name", `編隊 ${g.group + 1}：${g.n} 名`);
+          groupName(entry, `編隊 ${g.group + 1}：`, g.n, " 名");
           button(entry, "召回", "", () => this.host.outpostOut(id, g.group), "chip secondary").setAttribute("aria-label", `編隊 ${g.group + 1} 的駐守召回`);
         }
       }
@@ -1632,7 +1644,7 @@ export class SelectionInfo {
         if (this.formal) explain.hidden = groups.length > 0;
         for (const g of groups) {
           const entry = el("span", whose, "keep-group");
-          if (!this.formal || groups.length > 1) el("span", entry, "keep-group-name", g.group === null ? `沒編隊：${g.n} 名` : `編隊 ${g.group + 1}：${g.n} 名`);
+          if (!this.formal || groups.length > 1) groupName(entry, g.group === null ? "沒編隊：" : `編隊 ${g.group + 1}：`, g.n, " 名");
           const back = button(entry, g.group === null ? "解除留守" : "歸隊", "", () => this.host.townOut(id, g.group), "chip secondary");
           back.setAttribute("aria-label", g.group === null ? "沒編隊的留守解除留守" : `編隊 ${g.group + 1} 的留守歸隊`);
         }

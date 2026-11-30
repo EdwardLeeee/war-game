@@ -558,6 +558,19 @@
 }
 
 /* 召回's line kept for soldiers on their way (panels.ts): the same room, unseen and not tapped. */
+/* Numbers as wide as each other (ceo 2026-12-01: iOS's digits are not, so a count turning 1 into 2 moved the button after
+   it; Linux's are, which is why only the app saw it): everywhere in the 正式介面. */
+:root[data-ui="r6"] body {
+  font-variant-numeric: tabular-nums;
+}
+
+/* A group's count, two digits wide (panels.ts groupName): 召回 after it not moved by one digit more. */
+:root[data-ui="r6"] .keep-group-name .num2 {
+  display: inline-block;
+  min-width: 2ch;
+  text-align: center;
+}
+
 :root[data-ui="r6"] .sel-info .keep-group-held {
   display: inline-flex;
   align-items: center;

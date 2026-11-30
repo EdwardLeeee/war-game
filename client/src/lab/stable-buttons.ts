@@ -453,7 +453,21 @@ function ratioNow(): Ratio | null {
 }
 
 /** What a tap on this button should do, where it is known. */
+/** Soldiers in the building whose panel is up: its counts (哨所's too, not its note) and whether 召回's line is there. */
+const insideCounts = () => [...document.querySelectorAll(".sel-info .garrison-count:not(.outpost-note)")].filter(visible).map((e) => (e.textContent ?? "").trim());
+const recallShown = () => [...document.querySelectorAll<HTMLElement>(".sel-info button")].some((b) => visible(b) && /召回$/.test(labelOf(b)));
+const allOut = () => insideCounts().every((t) => /^0\//.test(t)) && !recallShown();
+/** Till they are all out, at most 60 s: "" or why not. */
+async function waitAllOut(): Promise<string> {
+  const t0 = performance.now();
+  while (!allOut() && performance.now() - t0 < 60_000) await frame();
+  return allOut() ? "" : `兵沒有走出去（60 秒後：${insideCounts().join("、")}${recallShown() ? "，還有召回" : ""}）`;
+}
+
 function reactionFor(label: string, el: HTMLElement): Reaction | string {
+  // Out, all of them (ceo 2026-12-01), before the next step, however slow the machine: a slow one went on with them still
+  // inside, and the next step (訓練村民) met R28-05's case (the queue's line pushing 召回's down: run 46522565678).
+  if (label === "全部離開") return exact(() => insideCounts().join(" "), () => waitAllOut());
   let m = /^(多要|少要) 1 名(.+)$/.exec(label);
   if (m !== null) {
     const sel = `.sel-info [aria-label="${m[2]}要幾名"]`;
@@ -1136,9 +1150,55 @@ async function checkArrival(scene: Scene): Promise<void> {
   else layoutBad(scene.name, "arrival", `兵走進來時 ${moved.map((m) => `「${m.k}」移了 ${px(m.d)} px`).join("、")}`);
   // Out again (全部離開's order): the screen's own steps from where they started.
   hook().send({ c: "leave", building });
-  const t1 = performance.now();
-  while (!/^0\//.test(count()) && performance.now() - t1 < 15_000) await frame();
+  const out = await waitAllOut();
+  if (out !== "") layoutBad(scene.name, "leave", out);
   await settle();
+}
+
+/**
+ * Numbers before a button on its line (ceo 2026-12-01: the app's 「沒編隊的 1 名」 → 「2 名」 moved 召回 2 px, iOS's
+ * digits not all as wide, Linux's are): each such number's digits equal in width (tabular-nums), and the button not
+ * moved by one digit more (2 名 → 28 名, tried in the page and put back at once, nothing painted between). Each button
+ * once a scene.
+ */
+const digitKinds = new Set<string>();
+let digitsChecked = 0;
+function checkDigits(scene: string): void {
+  const roots = [...document.querySelectorAll<HTMLElement>(".sel-info, .sel-bar, .dialog:not([hidden])")].filter(visible);
+  for (const root of roots) {
+    for (const b of root.querySelectorAll<HTMLElement>("button")) {
+      if (!visible(b)) continue;
+      const key = `${scene}|${norm(labelOf(b))}`;
+      if (digitKinds.has(key)) continue;
+      // Its line: the nearest box laid out as a row or a block (an inline wrapper, as 召回's group, is not one).
+      let row: HTMLElement | null = b.parentElement;
+      while (row !== null && row !== root && /^inline/.test(getComputedStyle(row).display)) row = row.parentElement;
+      if (row === null) continue;
+      const r = b.getBoundingClientRect();
+      const texts: Text[] = [];
+      const walk = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n !== null; n = walk.nextNode()) {
+        const t = n as Text;
+        if (!/[0-9]/.test(t.data) || b.contains(t) || (b.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_PRECEDING) === 0) continue;
+        const range = document.createRange();
+        range.selectNodeContents(t);
+        const q = range.getBoundingClientRect();
+        if (q.width === 0 || Math.min(q.bottom, r.bottom) - Math.max(q.top, r.top) <= 0) continue;
+        texts.push(t);
+      }
+      if (texts.length === 0) continue;
+      digitKinds.add(key);
+      const proportional = texts.filter((t) => !/tabular-nums/.test(getComputedStyle(t.parentElement ?? row).fontVariantNumeric));
+      if (proportional.length > 0) layoutBad(scene, `digits-width|${key}`, `「${labelOf(b)}」前面的數字不等寬（${proportional.map((t) => t.data.trim()).join("、")}）`);
+      const was = texts.map((t) => t.data);
+      for (const t of texts) t.data = t.data.replace(/[0-9]+/g, (d) => `${d}8`);
+      const moved = b.getBoundingClientRect();
+      texts.forEach((t, i) => (t.data = was[i] ?? t.data));
+      const d = Math.max(Math.abs(moved.x - r.x), Math.abs(moved.y - r.y));
+      if (d > MOVE_PX) layoutBad(scene, `digits-more|${key}`, `「${labelOf(b)}」前面的數字多一位（${was.map((t) => t.trim()).join("、")}），它移了 ${px(d)} px`);
+      digitsChecked++;
+    }
+  }
 }
 
 /** At the end: what should have been measured and was not (a depot without ＋ beside 收起, 收起 pressed with the folded pair never seen). */
@@ -1172,6 +1232,7 @@ async function runScene(scene: Scene): Promise<void> {
     }
     await settle();
     checkColumn(scene.name);
+    checkDigits(scene.name);
     const now = buttonsIn(scene);
     const next = [...now].find(([k]) => !done.has(k));
     if (next === undefined) return;
