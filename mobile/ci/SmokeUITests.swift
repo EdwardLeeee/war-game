@@ -440,9 +440,11 @@ final class SmokeUITests: XCTestCase {
             sleep(2)
             let label = diagLine("TRIP \(i)")
             let resume = app.buttons["繼續"].firstMatch
+            let w0 = Date()
             let paused = shows(resume, within: 10)
+            let waited = Date().timeIntervalSince(w0)
             let after = gameSeconds() ?? -1
-            log("TRIP \(i) back: paused \(paused), game \(after) s")
+            log(String(format: "TRIP %d back: paused %@ (繼續 waited for %.1f s), game %d s", i, paused ? "true" : "false", waited, after))
             if !paused { findings.append("trip \(i): not paused when back") }
             if let d = checkLeave("TRIP \(i)", label, press: press, now: after) { delays.append(d) }
             if paused { tapResume("TRIP \(i)", resume) }
@@ -531,7 +533,10 @@ final class SmokeUITests: XCTestCase {
         // switcher, Control Center, a call), so it is back paused, at the game time it left.
         let resume = app.buttons["繼續"].firstMatch
         checkLeave("away and back", backDiag, press: away, now: gameSeconds() ?? -1)
-        if shows(resume, within: 10) {
+        let w0 = Date()
+        let shown = shows(resume, within: 10)
+        log(String(format: "away and back: paused %@ (繼續 waited for %.1f s)", shown ? "true" : "false", Date().timeIntervalSince(w0)))
+        if shown {
             tapResume("away and back", resume)
         } else {
             findings.append("not paused after Home and back")
