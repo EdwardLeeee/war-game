@@ -96,15 +96,19 @@ run() {
     code=${PIPESTATUS[0]}
     grep -o 'SMOKE .*' "${out}/${label}.log" >"${out}/${label}.txt" || true
     if xcrun xcresulttool export attachments --path "${r}" --output-path "${r}.att" >/dev/null 2>&1; then
-        python3 - "${r}.att" "${out}/screenshots" <<'PY'
+        python3 - "${r}.att" "${out}/screenshots" "${label}" <<'PY'
 import json, os, re, shutil, sys
-raw, out = sys.argv[1], sys.argv[2]
+raw, out, label = sys.argv[1], sys.argv[2], sys.argv[3]
 for test in json.load(open(os.path.join(raw, "manifest.json"))):
     for a in test.get("attachments", []):
         name = re.sub(r"_\d+_[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}", "", a.get("suggestedHumanReadableName") or "")
         name = re.sub(r'["`:<>|*?\r\n/\\]+', "_", name).strip()
         if name.endswith(".png"):
-            shutil.copyfile(os.path.join(raw, a["exportedFileName"]), os.path.join(out, name))
+            # A name an earlier run (a part, or its first try) already used keeps that one.
+            dst = os.path.join(out, name)
+            if os.path.exists(dst):
+                dst = os.path.join(out, f"{label}-{name}")
+            shutil.copyfile(os.path.join(raw, a["exportedFileName"]), dst)
 PY
     fi
     return "${code}"
@@ -120,6 +124,18 @@ cpu() {
         sed -E 's#^ *([0-9.]+) +([0-9]+) +.*/#\1 \2 #' | awk '{printf "%s %s%% %dMB; ", $3, $1, $2 / 1024}'
 }
 
+# The runner's memory (ceo 2026-11-30: the three iOS jobs GitHub cancelled, 46110331648,
+# 46116501545, 46413966536, had a runner too slow even to clean up after; macos-latest has 7 GB):
+# swap in use, memory_pressure's free percentage, and the three processes with the most memory.
+mem() {
+    local swap free top
+    swap=$(sysctl -n vm.swapusage 2>/dev/null | sed -E 's/.*used = ([0-9.]+M).*/\1/')
+    free=$(memory_pressure 2>/dev/null | sed -n 's/^System-wide memory free percentage: //p')
+    top=$(ps -Ao rss=,comm= | sort -rn | head -n 3 |
+        awk '{ rss = $1; $1 = ""; n = $0; sub(/^ +/, "", n); sub(".*/", "", n); printf "%s %dMB; ", n, rss / 1024 }')
+    printf 'swap used %s, free %s; most: %s' "${swap:-?}" "${free:-?}" "${top}"
+}
+
 # A watchdog beside each 按鈕不動 run (ceo 2026-11-28: run 46116501545 went silent for 7 minutes
 # after step 117, stuck inside an XCUITest call, so the test's own 60 s rule never ran): the page's
 # CPU into the log every minute; no new SMOKE line for 120 s: a screenshot, the CPU, then the test
@@ -132,41 +148,85 @@ watchdog() { # watchdog <label> <test>
             last=${n}
             since=$SECONDS
         elif [ $((SECONDS - since)) -ge 120 ]; then
-            echo "SMOKE $1 watchdog: no SMOKE line for 120 s (stuck in the page or in XCUITest); stopping the test. cpu: $(cpu)" | tee -a "${note}"
+            echo "SMOKE $1 watchdog: no SMOKE line for 120 s (stuck in the page or in XCUITest); stopping the test. cpu: $(cpu) mem: $(mem)" | tee -a "${note}"
             xcrun simctl io "${udid}" screenshot "${out}/screenshots/$1-stuck.png" >/dev/null 2>&1
             pkill -f "[x]codebuild test-without-building.*SmokeUITests/$2"
             return
         fi
         if [ $((SECONDS - beat)) -ge 60 ]; then
             beat=$SECONDS
-            echo "SMOKE $1 cpu at $((SECONDS - since)) s quiet: $(cpu)" | tee -a "${note}"
+            echo "SMOKE $1 cpu at $((SECONDS - since)) s quiet: $(cpu) mem: $(mem)" | tee -a "${note}"
         fi
     done
 }
 
-# First the tapping side alone, on mobile-diag.js's stand-in (stable=fake): it must always pass.
-required=0
-[ -f "${here}/../../client/src/lab/stable-buttons.ts" ] && required=1
-for check in "stable-self-check mobile-stable-fake 1" "stable-buttons mobile-stable-buttons ${required}"; do
-    set -- ${check}
-    code=0
+# One run of testStableButtons beside its watchdog: stable_run <label> <link> <required> [part];
+# returns xcodebuild's exit; its SMOKE lines (and the watchdog's) in <label>.txt.
+stable_run() {
+    local code=0 dog
     watchdog "$1" testStableButtons &
     dog=$!
-    run "$1" testStableButtons TEST_RUNNER_STABLE_LINK="$2" TEST_RUNNER_STABLE_REQUIRED="$3" || code=$?
+    run "$1" testStableButtons TEST_RUNNER_STABLE_LINK="$2" TEST_RUNNER_STABLE_REQUIRED="$3" TEST_RUNNER_STABLE_PART="${4:-}" || code=$?
     kill "${dog}" >/dev/null 2>&1 || true
     wait "${dog}" 2>/dev/null || true
     cat "${out}/$1-watchdog.txt" >>"${out}/$1.txt" 2>/dev/null || true
     echo "SMOKE $1: exit ${code} (required $3)" >>"${out}/stable.txt"
     cat "${out}/$1.txt" >>"${out}/stable.txt"
-    if [ "${code}" -ne 0 ]; then
-        echo "::error::按鈕不動 ($1): xcodebuild exit ${code}"
-        grep -E 'error:|XCTAssert|failed' "${out}/$1.log" | tail -n 20
-        status=1
-    fi
     xcrun simctl terminate "${udid}" com.edwardleeee.wargame >/dev/null 2>&1 || true
     # After a watchdog stop the test runner may still be there.
     xcrun simctl terminate "${udid}" com.edwardleeee.wargame.smoketests.xctrunner >/dev/null 2>&1 || true
+    return "${code}"
+}
+minutes() { awk -v s=$((SECONDS - $1)) 'BEGIN { printf "%.1f", s / 60 }'; }
+
+# First the tapping side alone, on mobile-diag.js's stand-in (stable=fake): it must always pass.
+code=0
+stable_run stable-self-check mobile-stable-fake 1 || code=$?
+if [ "${code}" -ne 0 ]; then
+    echo "::error::按鈕不動 (stable-self-check): xcodebuild exit ${code}"
+    grep -E 'error:|XCTAssert|failed' "${out}/stable-self-check.log" | tail -n 20
+    status=1
+fi
+
+# Then client's page in parts (ceo 2026-12-01: about half the whole runs got stuck, in XCUITest or
+# the runner, at a different step each time): each part a run of its own on a fresh app. A part
+# that did not get to its end (the watchdog stopped it, or the page stopped asking) runs once more;
+# its first try's log, lines and screenshots stay, and the summary says it ran again. A part that
+# got to its end not ok (a box moved, a tap missed, a wrong reaction) does not run again.
+required=0
+[ -f "${here}/../../client/src/lab/stable-buttons.ts" ] && required=1
+parts=4
+summary=""
+for k in $(seq 1 "${parts}"); do
+    label="stable-buttons-${k}"
+    t=$SECONDS
+    code=0
+    stable_run "${label}" "mobile-stable-buttons-${k}" "${required}" "${k}" || code=$?
+    note="part ${k} exit ${code} in $(minutes "${t}") min"
+    if [ "${code}" -ne 0 ] && ! grep -q 'STABLE stable-buttons {.*"done":true' "${out}/${label}.txt"; then
+        echo "SMOKE ${label}: did not get to its end (exit ${code}); once more"
+        t=$SECONDS
+        code=0
+        stable_run "${label}-again" "mobile-stable-buttons-${k}" "${required}" "${k}" || code=$?
+        note="${note}, ran again (第 ${k} 段重跑過): exit ${code} in $(minutes "${t}") min"
+        label="${label}-again"
+    fi
+    summary="${summary}${note}; "
+    if [ "${code}" -ne 0 ]; then
+        echo "::error::按鈕不動 (part ${k}): xcodebuild exit ${code}"
+        grep -E 'error:|XCTAssert|failed' "${out}/${label}.log" | tail -n 20
+        status=1
+    fi
+    if grep -q 'STABLE skipped: no stable-buttons line' "${out}/stable-buttons-${k}.txt"; then
+        summary="${summary}no page to run (this build has no client/src/lab/stable-buttons.ts); "
+        break
+    fi
+    if grep -q 'STABLE page has no parts' "${out}/stable-buttons-${k}.txt"; then
+        summary="${summary}the page has no parts: all of it was part 1; "
+        break
+    fi
 done
+echo "SMOKE stable-buttons parts: ${summary}" | tee -a "${out}/stable.txt"
 cat "${out}/stable.txt"
 
 # The web view's screen, measured (client 2026-11-27): mobile-diag.js's "mobile-view" line in both

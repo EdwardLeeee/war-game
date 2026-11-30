@@ -158,6 +158,8 @@ final class SmokeUITests: XCTestCase {
         let total: Int
         let done: Bool
         let ok: Bool
+        /// The part the page runs (?part=k), nil: a page without parts, which runs everything.
+        let part: Int?
         /// seq: one more for every tap the page asks for (the same place may be asked twice in a row).
         let next: (id: String, x: Double, y: Double, times: Int, gap: Int, seq: Int?)?
     }
@@ -173,7 +175,8 @@ final class SmokeUITests: XCTestCase {
                     num(n["seq"]).map { Int($0) })
         }
         return Stable(step: Int(num(o["step"]) ?? -1), total: Int(num(o["total"]) ?? -1),
-                      done: o["done"] as? Bool ?? false, ok: o["ok"] as? Bool ?? false, next: next)
+                      done: o["done"] as? Bool ?? false, ok: o["ok"] as? Bool ?? false,
+                      part: num(o["part"]).map { Int($0) }, next: next)
     }
 
     /// 按鈕不動 (ceo 2026-11-27; the user on TestFlight 0.1.0 (4): the boxes jump when a unit's + and −
@@ -189,17 +192,36 @@ final class SmokeUITests: XCTestCase {
         let required = env["STABLE_REQUIRED"] == "1"
         // mobile-stable-fake: mobile-diag.js's stand-in, checking this side alone (smoke.sh).
         let which = env["STABLE_LINK"] ?? "mobile-stable-buttons"
+        // The part smoke.sh asked for (mobile-stable-buttons-k), none: the whole page.
+        let part = Int(env["STABLE_PART"] ?? "")
         app.launch()
         let link = app.links[which].firstMatch
         if !link.waitForExistence(timeout: 180) { throw stop("no \(which) link on the start screen") }
         link.tap()
         log("opened \(which)")
         let line = first(.staticText, "label BEGINSWITH %@", "stable-buttons ")
-        if !line.waitForExistence(timeout: 120) {
+        // In 30 s pieces with a line each: smoke.sh's watchdog stops a test after 120 s without a
+        // SMOKE line (run 46427408923 attempt 3: stopped while waiting here on a page without the line).
+        var found = false
+        for k in 1 ... 4 where !found {
+            found = line.waitForExistence(timeout: 30)
+            if !found { log("STABLE no stable-buttons line yet after \(k * 30) s") }
+        }
+        if !found {
             shot("stable-no-line")
             if required { throw stop("the page shows no stable-buttons line") }
             log("STABLE skipped: no stable-buttons line (this build has no client/src/lab/stable-buttons.ts)")
             return
+        }
+        // A part asked for: the page must run that part. A page without parts runs everything at
+        // part 1 (smoke.sh then runs no other part) and nothing at the others.
+        if let part, let opening = stable(line.label) {
+            if opening.part == nil {
+                log("STABLE page has no parts: \(part == 1 ? "the whole page as part 1" : "nothing to run as part \(part)")")
+                if part > 1 { return }
+            } else if opening.part != part {
+                throw stop("asked for part \(part), the page runs part \(opening.part ?? -1)")
+            }
         }
         // The page's whole account, written at the end of each step (client, 2026-11-27): which boxes
         // moved and by how much, where each tap landed, whether the reaction was right.
