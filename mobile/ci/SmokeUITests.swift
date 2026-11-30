@@ -345,6 +345,18 @@ final class SmokeUITests: XCTestCase {
         return delay
     }
 
+    /// 繼續 on screen and hittable within `seconds`: the app may still be coming back (run
+    /// 46433051004 attempt 3, trip 2: read 2 s after activate, before the app's resume came; the
+    /// game was paused). A game that is not paused shows no 繼續, so this still fails then.
+    private func shows(_ e: XCUIElement, within seconds: Double) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        repeat {
+            if e.exists && e.isHittable { return true }
+            usleep(500_000)
+        } while Date() < end
+        return false
+    }
+
     /// 繼續 no longer on screen (the game going on) within `seconds`.
     private func goesOn(_ resume: XCUIElement, within seconds: Double) -> Bool {
         let end = Date().addingTimeInterval(seconds)
@@ -428,7 +440,7 @@ final class SmokeUITests: XCTestCase {
             sleep(2)
             let label = diagLine("TRIP \(i)")
             let resume = app.buttons["繼續"].firstMatch
-            let paused = resume.exists && resume.isHittable
+            let paused = shows(resume, within: 10)
             let after = gameSeconds() ?? -1
             log("TRIP \(i) back: paused \(paused), game \(after) s")
             if !paused { findings.append("trip \(i): not paused when back") }
@@ -519,7 +531,7 @@ final class SmokeUITests: XCTestCase {
         // switcher, Control Center, a call), so it is back paused, at the game time it left.
         let resume = app.buttons["繼續"].firstMatch
         checkLeave("away and back", backDiag, press: away, now: gameSeconds() ?? -1)
-        if resume.exists && resume.isHittable {
+        if shows(resume, within: 10) {
             tapResume("away and back", resume)
         } else {
             findings.append("not paused after Home and back")
