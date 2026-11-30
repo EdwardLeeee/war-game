@@ -5,18 +5,20 @@
 // its main city, so the client's preview (main thread) runs the very same function as the simulation.
 //
 // The user's rule (2026-11-27): the wall across the narrows, the doorway along the road; on open ground, its back to its
-// own main city. design/r27/spec.md section 5 (ui), as worked out here:
+// own main city. design/r27/spec.md section 5 (ui; D-166: its four examples are test/outpost-facing.test.ts's), as
+// worked out here:
 // 0. A bridge or a ford within CROSS cells (Chebyshev) of the centre is the gap the outpost keeps (a bridge head): it
 //    faces the nearest crossing cell, or turns its back on it when that cell lies toward its own main city (the dot
 //    product of centre -> crossing with main city -> centre below 0). Ties between cells: the lower in the owner's
 //    frame. Before 1-2: with a castle or a cliff behind it, a bridge head's road along the crossing meets them in the
 //    band and would be no road (core's check on random maps, facing-check.ts: 75% of bridge heads right without this,
-//    95% with it).
+//    97% with it).
 // 1. Each of the 4 roads (east-west, north-south, the two diagonals) gets a width: along the road, the footprint's own
 //    rows and BAND - 1 more each way (9 for a 3 x 3); in each row, from the road's centre line, the cells one can walk
 //    (bridges and fords too) out to each side, SIDE at most; the narrowest row is the road's width (10 a straight cell,
-//    14 a diagonal one). A road whose centre line meets ground nobody walks within the band is no road. The rows past
-//    the footprint matter: a bridge head's narrows are on the river, a valley's mouth beside the footprint.
+//    14 a diagonal one). Where the road's centre line meets ground nobody walks past the footprint, the rows stop there;
+//    if it does within the footprint, it is no road. The rows past the footprint matter: a valley's mouth beside it
+//    (the spec's example) is narrower than the footprint's own rows.
 // 2. The narrowest road, if no wider than NARROW (9 straight cells: the footprint and 3 each side), is the narrows: the
 //    doorway along it. Equally narrow: the one nearer the main city -> outpost way, then straight before diagonal.
 //    A bridge or a ford on the road within BRIDGE cells of the footprint makes it a bridge head (the reason only).
