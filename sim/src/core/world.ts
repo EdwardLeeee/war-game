@@ -98,6 +98,8 @@ export const BUILDING_COLS = [
   "provoker",
   // A main city's carried damage, in MAIN_CITY_TOUGH.den-ths of a point (D-141). In the hash only while MAIN_CITY_TOUGH is on.
   "toughRem",
+  // The way an outpost faces (D-165, OUTPOST_FACING; 0-7, 45 degrees a step from east). In the hash only while it is on, outposts' only.
+  "facing",
 ] as const;
 export type BuildingCol = (typeof BUILDING_COLS)[number];
 

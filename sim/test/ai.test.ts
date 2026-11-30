@@ -12,7 +12,7 @@ import { CAVALRY, DODGE, GARRISON, POPULATION_200, rules, TOWN_ONCE } from "../s
 import * as RULES from "../src/core/rules.ts";
 import { UNIT_KINDS } from "../src/core/world.ts";
 import { startCast } from "../src/core/units.ts";
-import { Action, type AiDifficulty, BuildingFlag, BuildingType, CELL, type CommandBody, HeaderField, MAX_TICKS, NO_OWNER, NodeKind, Order, Reject, TownChoice, TownSize, TownState, UNIT_STRIDE, UnitField, UnitType } from "../src/protocol.ts";
+import { Action, type AiDifficulty, BUILDING_STRIDE, BuildingFlag, BuildingType, CELL, type CommandBody, HeaderField, MAX_TICKS, NO_OWNER, NodeKind, Order, Reject, TownChoice, TownSize, TownState, UNIT_STRIDE, UnitField, UnitType } from "../src/protocol.ts";
 import { AI_THINK_EVERY, aiKnowledge, Runner } from "../src/runner.ts";
 import { buildView, mapInfo } from "../src/view/view.ts";
 import { fromCanon, spawnCentre, toCanon } from "../src/frame.ts";
@@ -1308,8 +1308,8 @@ test("D-119 (FORT_HIDE_AI.memory, hard only): a remembered outpost as last seen 
     assert.deepEqual(memo.get(id), { soldiers: 0, hold: true }, "seen finished, empty, holding");
     // The same row, remembered (as fog keeps it: place and hp).
     let at = 0;
-    while (seen.buildings[at] !== id) at += 16;
-    const row = Array.from(seen.buildings.slice(at, at + 16));
+    while (seen.buildings[at] !== id) at += BUILDING_STRIDE;
+    const row = Array.from(seen.buildings.slice(at, at + BUILDING_STRIDE));
     const view = { ...seen, buildings: Int32Array.from(row.map((v, k) => (k === 13 ? BuildingFlag.Remembered : k === 14 ? 0 : v))) };
     const [m] = enemyForts(view, 0, rules(), memo);
     assert.equal(m.seen, true, "known");
