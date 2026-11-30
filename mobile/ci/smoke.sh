@@ -52,28 +52,8 @@ mem() {
     printf 'swap used %s, free %s; most: %s' "${swap:-?}" "${free:-?}" "${top}"
 }
 
-# Spotlight's indexing off on the runner before the tests (ceo 2026-12-01: run 46467470331 got
-# stuck with 9% memory free and gigabytes in swap; #597's run had mds_stores at 418 MB). Never stops
-# the smoke test: without sudo, a line says so and it stays on.
-echo "SMOKE memory before Spotlight off: $(mem)"
-if sudo -n mdutil -a -i off >/dev/null 2>&1; then
-    sudo -n killall mds_stores >/dev/null 2>&1 || true
-    sleep 20
-    echo "SMOKE Spotlight indexing off; memory 20 s after: $(mem)"
-else
-    echo "SMOKE Spotlight: no sudo, indexing left on"
-fi
-
-# A runner already short of memory before the tests (ceo 2026-12-01): its 按鈕不動 and background-
-# save runs crawl and get stuck (runs 46467470331, 46486988963, 46487201165: 1.2–4.6 GB in swap,
-# 3–9% free), and GitHub may cancel the whole job with nothing kept. The runners that ran smoothly
-# had no swap at all here (46467475829, 46483081479). 1 GB or more in swap now: stop with the
-# reason, to be run again; the free percentage jumps too much (4–68% on one runner) to judge by.
-swapped=$(sysctl -n vm.swapusage 2>/dev/null | sed -nE 's/.*used = ([0-9]+)(\.[0-9]+)?M.*/\1/p')
-if [ -n "${swapped}" ] && [ "${swapped}" -ge 1024 ]; then
-    echo "::error::this runner is short of memory before the tests (${swapped} MB in swap; $(mem)): run the job again"
-    exit 1
-fi
+# The runner's memory before the tests, for the log (ceo 2026-12-01).
+echo "SMOKE memory before the tests: $(mem)"
 
 start=$SECONDS
 xcodebuild test -project "${project}" -scheme AppSmoke -configuration Debug \
@@ -182,6 +162,20 @@ watchdog() { # watchdog <label> <test>
         fi
     done
 }
+
+# A runner short of memory before 按鈕不動 (ceo 2026-12-01): its 按鈕不動 and background-save runs
+# crawl and get stuck, and GitHub may cancel the whole job with nothing kept (46467470331,
+# 46479702064, 46486988963, 46487201165: 1.4–2.4 GB in swap here, then 3–9% free and taps of 10–120 s).
+# The runs that went smoothly had none here (46467475829, 46486972619). Swap grows during the main
+# smoke test (46483081479: none before it, 1.5 GB after), so it is read here, not before the tests.
+# 1 GB or more: stop with the reason, to be run again; the free percentage jumps too much
+# (4–68% on one runner) to judge by.
+swapped=$(sysctl -n vm.swapusage 2>/dev/null | sed -nE 's/.*used = ([0-9]+)(\.[0-9]+)?M.*/\1/p')
+echo "SMOKE memory before 按鈕不動: $(mem)"
+if [ -n "${swapped}" ] && [ "${swapped}" -ge 1024 ]; then
+    echo "::error::這台 runner 在按鈕不動之前就缺記憶體（swap ${swapped} MB；$(mem)），不是測試或遊戲的問題，請重跑 / this runner is short of memory before 按鈕不動: run the job again"
+    exit 1
+fi
 
 # One run of testStableButtons beside its watchdog: stable_run <label> <link> <required> [part];
 # returns xcodebuild's exit; its SMOKE lines (and the watchdog's) in <label>.txt.
