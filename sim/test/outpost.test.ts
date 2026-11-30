@@ -12,7 +12,7 @@ import { BUILDINGS, OUTPOST, OUTPOST_HIDE, OWN_PASS, TOWER_REACH } from "../src/
 import { PERF } from "../src/core/scenarios.ts";
 import { rectDist2 } from "../src/core/units.ts";
 import { BLOCK_BUILDING, BLOCK_GATE, BLOCK_ROCK } from "../src/core/world.ts";
-import { BuildingFlag, BuildingType, CELL, CELL_SHIFT, Order, PlaceBit, Reject, Stance, UnitType } from "../src/protocol.ts";
+import { BUILDING_STRIDE, BuildingField, BuildingFlag, BuildingType, CELL, CELL_SHIFT, Order, PlaceBit, Reject, Stance, UnitType } from "../src/protocol.ts";
 import { buildView } from "../src/view/view.ts";
 import { cmd, emptyGame, openArea, put, run, slotOf, switchedOff } from "./helpers.ts";
 
@@ -49,10 +49,10 @@ test("posted spearmen stand around the outpost, and the outpost row says how man
   const v = buildView(g, 0);
   assert.equal(postedAt(g.w, post), 3);
   let row = -1;
-  for (let r = 0; r < v.buildings.length; r += 16) if (v.buildings[r] === post) row = r;
-  assert.equal(v.buildings[row + 15], 3, "posted");
+  for (let r = 0; r < v.buildings.length; r += BUILDING_STRIDE) if (v.buildings[r] === post) row = r;
+  assert.equal(v.buildings[row + BuildingField.posted], 3, "posted");
   const theirs = buildView(g, 1);
-  for (let r = 0; r < theirs.buildings.length; r += 16) if (theirs.buildings[r] === post) assert.equal(theirs.buildings[r + 15], 0, "not for the enemy");
+  for (let r = 0; r < theirs.buildings.length; r += BUILDING_STRIDE) if (theirs.buildings[r] === post) assert.equal(theirs.buildings[r + BuildingField.posted], 0, "not for the enemy");
 }));
 
 test("attacking: the guards go for an enemy within reach, beat it, and walk back", switchedOff(OUTPOST_HIDE, () => {

@@ -12,7 +12,6 @@ import {
   CELL_SHIFT,
   crossingTerrain,
   GameOverReason,
-  NodeKind,
   Order,
   PlaceBit,
   Reject,
@@ -28,6 +27,7 @@ import { IDENTITY, footprintCentre, isReflection, toCanon } from "../frame.ts";
 import { checkPlacement } from "../placement.ts";
 import { type Economy, nodeOpen, shiftQueue } from "./economy.ts";
 import { clamp, DIR16_X, DIR16_Y, dir16, idiv, isqrt } from "./fixed.ts";
+import { autoFacing, validFacing } from "./facing.ts";
 import type { Fog } from "./fog.ts";
 import { nearestWalkable } from "./paths.ts";
 import {
@@ -41,6 +41,7 @@ import {
   MAGE_CAP,
   MARCH_ORDER,
   OUTPOST,
+  OUTPOST_FACING,
   OUTPOST_HIDE,
   QUEUE_MAX,
   rank,
@@ -120,8 +121,7 @@ function ownFarmers(ctx: CommandContext, p: number, ids: number[]): number[] | R
 /**
  * The farmers a build without farmers sends: player p's nearest to the footprint (ties: lower
  * id), autoBuilders(size) of them, leaving out farmers the player placed (stay), those building
- * or repairing, those hiding or on their way to hide (recall), and those on the crystal vein
- * (by hand only: taking them would quietly empty it). PROTOCOL.md 3.1.
+ * or repairing, and those hiding or on their way to hide (recall). PROTOCOL.md 3.1.
  */
 function pickBuilders(w: World, p: number, type: BuildingType, x: number, y: number): number[] {
   const u = w.units.col;
@@ -131,7 +131,6 @@ function pickBuilders(w: World, p: number, type: BuildingType, x: number, y: num
     if (u.owner[s] !== p || u.type[s] !== UnitType.Farmer || u.stay[s] === 1 || u.action[s] === Action.Garrisoned) continue;
     const o = u.order[s];
     if (o === Order.Build || o === Order.Repair || o === Order.Recall) continue;
-    if (o === Order.Gather && u.onFarm[s] === 0 && u.orderTarget[s] >= 0 && w.nodeKind[u.orderTarget[s]] === NodeKind.CrystalVein) continue;
     free.push({ s, d: rectDist2(u.x[s], u.y[s], x, y, size) });
   }
   free.sort((a, b) => a.d - b.d || u.id[a.s] - u.id[b.s]);
@@ -279,6 +278,9 @@ export function applyCommand(ctx: CommandContext, cmd: Command): number {
       if (!info.requires.every((r) => hasFinished(w, p, r))) return Reject.NotAvailable;
       const placement = placeCheck(ctx, p, type, cmd.x, cmd.y);
       if (placement !== 0) return placement;
+      // D-165: the way an outpost faces, if given (other buildings' `dir` is left out, as before D-165).
+      const facing = type === BuildingType.Outpost && OUTPOST_FACING.on;
+      if (facing && cmd.dir !== undefined && !validFacing(cmd.dir)) return Reject.InvalidTarget;
       if (!afford(w, p, info.cost, 1)) return Reject.CannotAfford;
       if (auto) {
         farmers = pickBuilders(w, p, type, cmd.x, cmd.y);
@@ -288,6 +290,8 @@ export function applyCommand(ctx: CommandContext, cmd: Command): number {
       const id = w.addBuilding(p, type, cmd.x, cmd.y, 1, 0);
       // D-119 (OUTPOST_HIDE): a new outpost holds (its spearmen stay in).
       if (type === BuildingType.Outpost && OUTPOST_HIDE.on) w.buildings.col.flags[w.building(id)] |= BuildingFlag.Hold;
+      // D-165: given, or picked from the ground (core/facing.ts).
+      if (facing) w.buildings.col.facing[w.building(id)] = cmd.dir ?? autoFacing(w, p, cmd.x, cmd.y, info.size);
       if (!info.walkable) pushOut(w, cmd.x, cmd.y, info.size);
       placed(w, farmers, false);
       const u = w.units.col;
@@ -471,7 +475,6 @@ export function applyCommand(ctx: CommandContext, cmd: Command): number {
       }
       if (castDist2(w, s, cmd.fx, cmd.fy) > CANNON.range * CANNON.range) return Reject.OutOfRange;
       if (u.castCooldown[s] > 0) return Reject.Cooldown;
-      if (w.res[p * 4 + Resource.Crystal] < CANNON.crystal) return Reject.NoCrystal;
       startCast(w, s, cmd.fx, cmd.fy, false);
       return 0;
     }
@@ -680,6 +683,17 @@ export function applyCommand(ctx: CommandContext, cmd: Command): number {
         out++;
       }
       return out > 0 ? 0 : Reject.NotAvailable;
+    }
+    case "face": {
+      // D-165: an own outpost, going up or done, faces another way; nothing else changes.
+      if (!OUTPOST.on || !OUTPOST_FACING.on) return Reject.NotAvailable;
+      const bs = Number.isInteger(cmd.building) ? w.building(cmd.building) : -1;
+      const b = w.buildings.col;
+      if (bs < 0 || b.type[bs] !== BuildingType.Outpost) return Reject.InvalidTarget;
+      if (b.owner[bs] !== p) return Reject.NotOwner;
+      if (!validFacing(cmd.dir)) return Reject.InvalidTarget;
+      b.facing[bs] = cmd.dir;
+      return 0;
     }
     case "outpost_mode": {
       if (!OUTPOST.on) return Reject.NotAvailable;
