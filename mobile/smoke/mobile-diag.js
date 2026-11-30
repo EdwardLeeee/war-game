@@ -27,6 +27,8 @@
     saved: null,
     /** What the page before did after it went away. */
     prev: [],
+    /** bg-probe: the probe's last IndexedDB write (its native send time), as this page finds it. */
+    probe: null,
     /** What this page did since it last went away (read again each second). */
     now: [],
   };
@@ -96,54 +98,110 @@
       };
     });
 
-  let away = null;
+  // bg-probe branch (ceo 2026-11-30): every event of every trip away, each with Date.now() (the
+  // simulator shares the Mac's clock with the XCUITest and the app's log):
+  //   "away <sent> <t>"   the app's willResignActive event (SceneDelegate), <sent> its native time
+  //   "pause <t>" / "resume <t>"   Capacitor's (scene didEnterBackground / willEnterForeground)
+  //   "hidden <t>" / "visible <t>" / "pagehide <t>" / "blur <t>" / "focus <t>"
+  //   "start <tick> <t>", "saved <tick> <t>"   the kept game's tick, watched for 20 s from a leave
+  //   "put <ms> <t>"      the probe's own IndexedDB write on "away" (300 kB), done in <ms>
+  //   "alive <t>"         the last time the page ran within those 20 s (one line, overwritten)
   const record = (line) => {
     try {
       const log = JSON.parse(localStorage.getItem(LOG) ?? "[]");
       log.push(line);
-      localStorage.setItem(LOG, JSON.stringify(log.slice(-40)));
+      localStorage.setItem(LOG, JSON.stringify(log.slice(-120)));
     } catch {
       // nothing to do: the log is only the test's
     }
   };
-  const since = () => (away === null ? 0 : Math.round(performance.now() - away));
+  let trip = 0;
+  let watching = false;
   const leaving = async (what) => {
-    const first = away === null;
-    if (first) away = performance.now();
-    record(`${what} ${since()}`);
-    if (!first) return;
-    // Watch the save land, and how long the page keeps running, for 20 s.
+    record(`${what} ${Date.now()}`);
+    if (watching) return;
+    watching = true;
+    const mine = ++trip;
+    // Watch the save land, and how long the page keeps running, for 20 s (or until it is back).
     let last = await savedTick();
-    record(`start ${last} ${since()}`);
+    record(`start ${last} ${Date.now()}`);
     let lastAlive = 0;
-    const end = away + 20000;
-    while (performance.now() < end) {
+    const end = Date.now() + 20000;
+    while (Date.now() < end && trip === mine && watching) {
       await new Promise((r) => setTimeout(r, 250));
       const now = await savedTick();
       if (now !== last) {
         last = now;
-        record(`saved ${now} ${since()}`);
+        record(`saved ${now} ${Date.now()}`);
       }
-      if (since() - lastAlive >= 500) {
-        lastAlive = since();
-        // One "alive" line, overwritten: the last time the page ran.
+      if (Date.now() - lastAlive >= 500) {
+        lastAlive = Date.now();
         try {
           const log = JSON.parse(localStorage.getItem(LOG) ?? "[]").filter((l) => !String(l).startsWith("alive "));
           log.push(`alive ${lastAlive}`);
-          localStorage.setItem(LOG, JSON.stringify(log.slice(-40)));
+          localStorage.setItem(LOG, JSON.stringify(log.slice(-120)));
         } catch {
           // as above
         }
       }
     }
   };
+  const back = (what) => {
+    record(`${what} ${Date.now()}`);
+    watching = false;
+  };
+  /** The probe's stand-in for the game's save: 300 kB into its own database, timed. */
+  const PAD = "x".repeat(300000);
+  const probePut = (sent) =>
+    new Promise((resolve) => {
+      const t = performance.now();
+      const req = indexedDB.open("mobile-probe", 1);
+      req.onupgradeneeded = () => req.result.createObjectStore("p");
+      req.onerror = () => resolve(`put-open-error ${Date.now()}`);
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction("p", "readwrite");
+        tx.objectStore("p").put({ sent, t: Date.now(), pad: PAD }, "last");
+        tx.oncomplete = () => {
+          db.close();
+          resolve(`put ${Math.round(performance.now() - t)} ${Date.now()}`);
+        };
+        tx.onabort = () => resolve(`put-abort ${tx.error} ${Date.now()}`);
+        tx.onerror = () => resolve(`put-error ${tx.error} ${Date.now()}`);
+      };
+    });
+  /** The probe's last write as this page finds it: its native send time, or null. */
+  const probeLast = () =>
+    new Promise((resolve) => {
+      const req = indexedDB.open("mobile-probe", 1);
+      req.onupgradeneeded = () => req.result.createObjectStore("p");
+      req.onerror = () => resolve("open-error");
+      req.onsuccess = () => {
+        const db = req.result;
+        const get = db.transaction("p", "readonly").objectStore("p").get("last");
+        get.onsuccess = () => {
+          resolve(get.result === undefined ? null : get.result.sent);
+          db.close();
+        };
+        get.onerror = () => resolve("get-error");
+      };
+    });
+  void probeLast().then((v) => (d.probe = v));
+  document.addEventListener("mobile-away", (e) => {
+    const sent = e.detail?.sent ?? null;
+    void leaving(`away ${sent}`);
+    void probePut(sent).then(record);
+  });
+  document.addEventListener("pause", () => void leaving("pause"));
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") void leaving("hidden");
-    else record(`visible ${since()}`);
+    else back("visible");
   });
   addEventListener("pagehide", () => void leaving("pagehide"));
-  document.addEventListener("freeze", () => record(`freeze ${since()}`));
-  document.addEventListener("resume", () => record(`resume ${since()}`));
+  addEventListener("blur", () => record(`blur ${Date.now()}`));
+  addEventListener("focus", () => record(`focus ${Date.now()}`));
+  document.addEventListener("freeze", () => record(`freeze ${Date.now()}`));
+  document.addEventListener("resume", () => back("resume"));
 
   const box = document.createElement("div");
   box.id = "mobile-diag";
@@ -159,7 +217,7 @@
   };
   const show = () => {
     try {
-      d.now = JSON.parse(localStorage.getItem(LOG) ?? "[]").slice(-12);
+      d.now = JSON.parse(localStorage.getItem(LOG) ?? "[]").slice(-24);
     } catch {
       d.now = ["unreadable"];
     }

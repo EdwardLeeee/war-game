@@ -259,6 +259,110 @@ final class SmokeUITests: XCTestCase {
         try readView(safari, "safari")
     }
 
+    private func epochMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    private func stateName(_ s: XCUIApplication.State) -> String {
+        switch s {
+        case .unknown: return "unknown"
+        case .notRunning: return "notRunning"
+        case .runningBackgroundSuspended: return "suspended"
+        case .runningBackground: return "background"
+        case .runningForeground: return "foreground"
+        @unknown default: return "state\(s.rawValue)"
+        }
+    }
+
+    /// Polls the app's state for `seconds` after `from`, logging each change in epoch ms.
+    private func watchState(_ seconds: Double, from: Int64, _ tag: String) {
+        var last = ""
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            let now = stateName(app.state)
+            if now != last {
+                log("\(tag) state \(now) at +\(epochMs() - from) ms")
+                last = now
+            }
+            usleep(100_000)
+        }
+    }
+
+    /// The diag line once, raw.
+    private func diagLine(_ tag: String) -> String {
+        let e = first(.staticText, "label BEGINSWITH %@", "mobile-diag ")
+        guard e.waitForExistence(timeout: 10) else {
+            log("\(tag) diag not found")
+            return ""
+        }
+        let label = e.label
+        log("\(tag) diag \(label)")
+        return label
+    }
+
+    /// bg-probe branch (ceo 2026-11-30): which of the page's signals arrive, and when, on a trip to
+    /// the background. 12 trips away and back (6 s away), then 3 Home + 3 s + killed + opened again.
+    /// Every time in epoch ms: the page's Date.now(), the app's log (SceneDelegate) and this test
+    /// share the Mac's clock.
+    func testBackgroundTrips() throws {
+        t0 = Date()
+        log("quiescence skipped: \(Quiescence.skip())")
+        app.launch()
+        log("launched")
+        let start = app.buttons["開始"].firstMatch
+        if !start.waitForExistence(timeout: 180) { throw stop("開始 never appeared") }
+        start.tap()
+        log("tapped 開始")
+        let ok = app.buttons["知道了"].firstMatch
+        if ok.waitForExistence(timeout: 240) { ok.tap() }
+        let early = waitForGameTime(70, timeout: 300)
+        if early < 70 { throw stop("the game time never passed 1:10 (last seen \(early) s)") }
+
+        for i in 1 ... 12 {
+            let g = gameSeconds() ?? -1
+            let press = epochMs()
+            XCUIDevice.shared.press(.home)
+            log("TRIP \(i) Home at game \(g) s, press \(press), press returned +\(epochMs() - press) ms")
+            watchState(6, from: press, "TRIP \(i)")
+            let act = epochMs()
+            app.activate()
+            log("TRIP \(i) activate \(act), returned +\(epochMs() - act) ms")
+            watchState(2, from: act, "TRIP \(i) back")
+            _ = diagLine("TRIP \(i)")
+            let resume = app.buttons["繼續"].firstMatch
+            let paused = resume.exists && resume.isHittable
+            let after = gameSeconds() ?? -1
+            log("TRIP \(i) back: paused \(paused), game \(after) s (Home at \(g) s)")
+            if paused { resume.tap() }
+            sleep(3)
+        }
+
+        for k in 1 ... 3 {
+            let g = gameSeconds() ?? -1
+            let press = epochMs()
+            XCUIDevice.shared.press(.home)
+            log("KILL \(k) Home at game \(g) s, press \(press), press returned +\(epochMs() - press) ms")
+            watchState(3, from: press, "KILL \(k)")
+            let kill = epochMs()
+            app.terminate()
+            log("KILL \(k) terminate \(kill), returned +\(epochMs() - kill) ms")
+            app.launch()
+            let goOn = first(.button, "label BEGINSWITH %@", "繼續上一局")
+            if !goOn.waitForExistence(timeout: 180) { throw stop("no 繼續上一局 after kill \(k)") }
+            _ = diagLine("KILL \(k) opened")
+            let offered = goOn.label
+            goOn.tap()
+            let minute = Int(offered.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()) ?? 0
+            _ = waitForGameTime(minute * 60, timeout: 300)
+            sleep(3)
+            let back = gameSeconds() ?? -1
+            log("KILL \(k) continued at game \(back) s (Home at \(g) s, offered \(offered))")
+            let resume = app.buttons["繼續"].firstMatch
+            if resume.waitForExistence(timeout: 10) && resume.isHittable { resume.tap() }
+            // Some game time before the next trip, so a save there is told from this one's.
+            _ = waitForGameTime(back + 40, timeout: 120)
+        }
+        log("done")
+    }
+
     func testFreshInstallPlaySaveContinue() throws {
         t0 = Date()
 

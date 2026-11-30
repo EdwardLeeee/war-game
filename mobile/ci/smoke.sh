@@ -37,10 +37,9 @@ xcrun simctl bootstatus "${udid}" -b >/dev/null
 start=$SECONDS
 xcodebuild test -project "${project}" -scheme AppSmoke -configuration Debug \
     -destination "id=${udid}" -derivedDataPath "${dd}" -resultBundlePath "${result}" \
-    -parallel-testing-enabled NO -skip-testing:AppUITests/SmokeUITests/testViewFacts \
-    -skip-testing:AppUITests/SmokeUITests/testViewFactsSafari -skip-testing:AppUITests/SmokeUITests/testStableButtons \
-    >"${out}/xcodebuild.log" 2>&1
-status=$?
+    -parallel-testing-enabled NO -only-testing:AppUITests/SmokeUITests/testBackgroundTrips 2>&1 |
+    tee "${out}/xcodebuild.log" | grep --line-buffered -o 'SMOKE .*'
+status=${PIPESTATUS[0]}
 echo "xcodebuild test: exit ${status} after $((SECONDS - start)) s (build and test)"
 grep -E '^SMOKE |error:|Test Case .*(passed|failed)|XCTAssert|\*\* TEST' "${out}/xcodebuild.log" | tail -n 80
 grep -o 'SMOKE .*' "${out}/xcodebuild.log" >"${out}/smoke.txt" || true
@@ -76,6 +75,18 @@ mkdir -p "${out}/screenshots"
 xcrun simctl terminate "${udid}" com.edwardleeee.wargame >/dev/null 2>&1 || true
 sleep 3
 xcrun simctl io "${udid}" screenshot "${out}/screenshots/06-home-screen.png" >/dev/null 2>&1 || echo "::warning::no Home Screen screenshot"
+
+# bg-probe branch (ceo 2026-11-30): the app's PROBE lines (SceneDelegate) and WebKit's and
+# RunningBoard's lines about the app and its web content, from the simulator's log; then stop here.
+xcrun simctl spawn "${udid}" log show --last 30m --style compact --predicate \
+    'subsystem == "com.edwardleeee.wargame" OR subsystem == "com.apple.WebKit" OR (process == "runningboardd" AND (eventMessage CONTAINS "wargame" OR eventMessage CONTAINS "WebContent"))' \
+    >"${out}/bg-syslog.txt" 2>&1 || echo "::warning::log show failed"
+echo "bg-syslog.txt: $(wc -l <"${out}/bg-syslog.txt") lines"
+grep -F 'PROBE' "${out}/bg-syslog.txt" | head -n 400
+grep -iE 'enterbackground|enterforeground|resignactive|becomeactive|isvisible|activitystate|visib|suspend|throttl' "${out}/bg-syslog.txt" >"${out}/bg-webkit.txt" || true
+echo "bg-webkit.txt: $(wc -l <"${out}/bg-webkit.txt") lines"
+head -n 400 "${out}/bg-webkit.txt"
+exit "${status}"
 
 # The web view's screen, measured (client 2026-11-27): mobile-diag.js's "mobile-view" line in both
 # landscapes, at the system's default and largest text size, and the same page in Safari. Each a
