@@ -195,7 +195,14 @@ final class SmokeUITests: XCTestCase {
         link.tap()
         log("opened \(which)")
         let line = first(.staticText, "label BEGINSWITH %@", "stable-buttons ")
-        if !line.waitForExistence(timeout: 120) {
+        // In 30 s pieces with a line each: smoke.sh's watchdog stops a test after 120 s without a
+        // SMOKE line (run 46427408923 attempt 3: stopped while waiting here on a page without the line).
+        var found = false
+        for k in 1 ... 4 where !found {
+            found = line.waitForExistence(timeout: 30)
+            if !found { log("STABLE no stable-buttons line yet after \(k * 30) s") }
+        }
+        if !found {
             shot("stable-no-line")
             if required { throw stop("the page shows no stable-buttons line") }
             log("STABLE skipped: no stable-buttons line (this build has no client/src/lab/stable-buttons.ts)")
