@@ -120,6 +120,18 @@ cpu() {
         sed -E 's#^ *([0-9.]+) +([0-9]+) +.*/#\1 \2 #' | awk '{printf "%s %s%% %dMB; ", $3, $1, $2 / 1024}'
 }
 
+# The runner's memory (ceo 2026-11-30: the three iOS jobs GitHub cancelled, 46110331648,
+# 46116501545, 46413966536, had a runner too slow even to clean up after; macos-latest has 7 GB):
+# swap in use, memory_pressure's free percentage, and the three processes with the most memory.
+mem() {
+    local swap free top
+    swap=$(sysctl -n vm.swapusage 2>/dev/null | sed -E 's/.*used = ([0-9.]+M).*/\1/')
+    free=$(memory_pressure 2>/dev/null | sed -n 's/^System-wide memory free percentage: //p')
+    top=$(ps -Ao rss=,comm= | sort -rn | head -n 3 |
+        awk '{ rss = $1; $1 = ""; n = $0; sub(/^ +/, "", n); sub(".*/", "", n); printf "%s %dMB; ", n, rss / 1024 }')
+    printf 'swap used %s, free %s; most: %s' "${swap:-?}" "${free:-?}" "${top}"
+}
+
 # A watchdog beside each 按鈕不動 run (ceo 2026-11-28: run 46116501545 went silent for 7 minutes
 # after step 117, stuck inside an XCUITest call, so the test's own 60 s rule never ran): the page's
 # CPU into the log every minute; no new SMOKE line for 120 s: a screenshot, the CPU, then the test
@@ -132,14 +144,14 @@ watchdog() { # watchdog <label> <test>
             last=${n}
             since=$SECONDS
         elif [ $((SECONDS - since)) -ge 120 ]; then
-            echo "SMOKE $1 watchdog: no SMOKE line for 120 s (stuck in the page or in XCUITest); stopping the test. cpu: $(cpu)" | tee -a "${note}"
+            echo "SMOKE $1 watchdog: no SMOKE line for 120 s (stuck in the page or in XCUITest); stopping the test. cpu: $(cpu) mem: $(mem)" | tee -a "${note}"
             xcrun simctl io "${udid}" screenshot "${out}/screenshots/$1-stuck.png" >/dev/null 2>&1
             pkill -f "[x]codebuild test-without-building.*SmokeUITests/$2"
             return
         fi
         if [ $((SECONDS - beat)) -ge 60 ]; then
             beat=$SECONDS
-            echo "SMOKE $1 cpu at $((SECONDS - since)) s quiet: $(cpu)" | tee -a "${note}"
+            echo "SMOKE $1 cpu at $((SECONDS - since)) s quiet: $(cpu) mem: $(mem)" | tee -a "${note}"
         fi
     done
 }
