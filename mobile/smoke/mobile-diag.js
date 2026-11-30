@@ -6,10 +6,9 @@
 //
 // The background save (D-083: the page keeps the game on visibilitychange / pagehide): what happened
 // after the page went away is kept in localStorage and shown by the next page as "prev":
-//   "app-away 0" / "hidden 1500" / "pagehide 3"   the event, ms after the first one ("app-away":
-//                                  the app's, SceneDelegate; "pause": Capacitor's)
-//   "saved 2615 850"               the kept game's tick (IndexedDB) changed, at that ms
-//   "alive 4000"                   the page still ran then (written every 500 ms for 20 s)
+//   "app-away <t>" / "hidden <t>"  the event, at Date.now() (the full list is further down)
+//   "saved 2615 <t>"               the kept game's tick (IndexedDB) changed, then
+//   "alive <t>"                    the page still ran then (written every 500 ms for 20 s)
 // and "saved" is the kept game's tick as this page finds it.
 (() => {
   const LOG = "mobile-diag-log";
@@ -97,57 +96,103 @@
       };
     });
 
-  let away = null;
+  // The background save (#590's app-away, #596; ceo 2026-11-30): every event of every trip away,
+  // each with Date.now() (the simulator shares the Mac's clock with the XCUITest):
+  //   "app-away <t>"      the app's willResignActive event (SceneDelegate, #590)
+//   "clock <event> <s> <t>"   the HUD's game time in seconds as app-away, hidden or pagehide came
+//   "tap <type> <label> <t>"  a pointerdown or click while 繼續 is on screen
+  //   "pause <t>" / "resume <t>"   Capacitor's (scene didEnterBackground / willEnterForeground)
+  //   "hidden <t>" / "visible <t>" / "pagehide <t>" / "blur <t>" / "focus <t>"
+  //   "start <tick> <t>", "saved <tick> <t>"   the kept game's tick, watched for 20 s from a leave
+  //   "alive <t>"         the last time the page ran within those 20 s (one line, overwritten)
   const record = (line) => {
     try {
       const log = JSON.parse(localStorage.getItem(LOG) ?? "[]");
       log.push(line);
-      localStorage.setItem(LOG, JSON.stringify(log.slice(-40)));
+      localStorage.setItem(LOG, JSON.stringify(log.slice(-120)));
     } catch {
       // nothing to do: the log is only the test's
     }
   };
-  const since = () => (away === null ? 0 : Math.round(performance.now() - away));
+  let trip = 0;
+  let watching = false;
   const leaving = async (what) => {
-    const first = away === null;
-    if (first) away = performance.now();
-    record(`${what} ${since()}`);
-    if (!first) return;
-    // Watch the save land, and how long the page keeps running, for 20 s.
+    record(`${what} ${Date.now()}`);
+    if (watching) return;
+    watching = true;
+    const mine = ++trip;
+    // Watch the save land, and how long the page keeps running, for 20 s (or until it is back).
     let last = await savedTick();
-    record(`start ${last} ${since()}`);
+    record(`start ${last} ${Date.now()}`);
     let lastAlive = 0;
-    const end = away + 20000;
-    while (performance.now() < end) {
+    const end = Date.now() + 20000;
+    while (Date.now() < end && trip === mine && watching) {
       await new Promise((r) => setTimeout(r, 250));
       const now = await savedTick();
       if (now !== last) {
         last = now;
-        record(`saved ${now} ${since()}`);
+        record(`saved ${now} ${Date.now()}`);
       }
-      if (since() - lastAlive >= 500) {
-        lastAlive = since();
-        // One "alive" line, overwritten: the last time the page ran.
+      if (Date.now() - lastAlive >= 500) {
+        lastAlive = Date.now();
         try {
           const log = JSON.parse(localStorage.getItem(LOG) ?? "[]").filter((l) => !String(l).startsWith("alive "));
           log.push(`alive ${lastAlive}`);
-          localStorage.setItem(LOG, JSON.stringify(log.slice(-40)));
+          localStorage.setItem(LOG, JSON.stringify(log.slice(-120)));
         } catch {
           // as above
         }
       }
     }
   };
+  const back = (what) => {
+    record(`${what} ${Date.now()}`);
+    watching = false;
+  };
+  /** The HUD's game time (m:ss, the largest shown) in seconds; null: none on the page. */
+  const hudSeconds = () => {
+    let best = null;
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n !== null; n = walk.nextNode()) {
+      const m = /^\s*(\d+):(\d{2})\s*$/.exec(n.nodeValue ?? "");
+      if (m) best = Math.max(best ?? 0, Number(m[1]) * 60 + Number(m[2]));
+    }
+    return best;
+  };
+  // "clock <event> <s> <t>": the game time on the HUD as each of app-away, hidden and pagehide came
+  // (ceo 2026-11-30: the save is checked against the first of them, not against the test's
+  // reading before it pressed Home: the simulator's Home press can take seconds to reach the app,
+  // run 46427077216's kill 3).
+  const leave = (what) => {
+    void leaving(what);
+    record(`clock ${what} ${hudSeconds()} ${Date.now()}`);
+  };
+  document.addEventListener("app-away", () => leave("app-away"));
+  // "tap <type> <label> <t>": pointerdown and click on the page while a 繼續 is on screen (ceo
+  // 2026-12-01: run 46433051004's main smoke test tapped 繼續 and the game stayed paused: did the
+  // page get that tap?). <label>: the button's (or link's) aria-label or text, spaces taken out;
+  // the element's tag when it is not in one.
+  const resumeShown = () => [...document.querySelectorAll("button")].some((b) => (b.textContent ?? "").includes("繼續") && b.getClientRects().length > 0);
+  const tapLabel = (target) => {
+    if (!(target instanceof Element)) return "?";
+    const e = target.closest("button,[role=button],a") ?? target;
+    return ((e.getAttribute("aria-label") ?? e.textContent ?? "").replace(/\s+/g, "") || e.tagName).slice(0, 16);
+  };
+  for (const type of ["pointerdown", "click"]) {
+    addEventListener(type, (e) => {
+      if (resumeShown()) record(`tap ${type} ${tapLabel(e.target)} ${Date.now()}`);
+    }, true);
+  }
+  document.addEventListener("pause", () => void leaving("pause"));
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") void leaving("hidden");
-    else record(`visible ${since()}`);
+    if (document.visibilityState === "hidden") leave("hidden");
+    else back("visible");
   });
-  addEventListener("pagehide", () => void leaving("pagehide"));
-  // The app's own signal (SceneDelegate.sceneWillResignActive), and Capacitor's at didEnterBackground.
-  document.addEventListener("app-away", () => void leaving("app-away"));
-  document.addEventListener("pause", () => record(`pause ${since()}`));
-  document.addEventListener("freeze", () => record(`freeze ${since()}`));
-  document.addEventListener("resume", () => record(`resume ${since()}`));
+  addEventListener("pagehide", () => leave("pagehide"));
+  addEventListener("blur", () => record(`blur ${Date.now()}`));
+  addEventListener("focus", () => record(`focus ${Date.now()}`));
+  document.addEventListener("freeze", () => record(`freeze ${Date.now()}`));
+  document.addEventListener("resume", () => back("resume"));
 
   const box = document.createElement("div");
   box.id = "mobile-diag";
@@ -163,7 +208,7 @@
   };
   const show = () => {
     try {
-      d.now = JSON.parse(localStorage.getItem(LOG) ?? "[]").slice(-12);
+      d.now = JSON.parse(localStorage.getItem(LOG) ?? "[]").slice(-32);
     } catch {
       d.now = ["unreadable"];
     }

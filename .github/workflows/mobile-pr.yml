@@ -9,7 +9,8 @@ name: Mobile PR
 #   ios (macOS): the game built as pages.yml builds it, atlases included; the app as it ships, built
 #     unsigned for a device and checked (ci/check-app.sh); then the smoke copy on a fresh iPhone
 #     simulator (ci/smoke.sh): start a game, past 2 minutes, Home, killed, opened, 繼續上一局; then
-#     按鈕不動 (client's stable-buttons page, tapped for real) and the web view's screen.
+#     按鈕不動 (client's stable-buttons page, tapped for real, in 4 parts) and the web view's screen;
+#     last the background save (testBackgroundTrips: 12 trips away, 4 kills after Home).
 # Artifacts: screenshots and logs only, never the .app (hundreds of MB; ceo 2026-11-24).
 on:
   pull_request:
@@ -66,7 +67,9 @@ jobs:
   ios:
     needs: checks
     runs-on: macos-latest
-    timeout-minutes: 90
+    # 120 (ceo 2026-12-01): a healthy runner takes some 40 minutes with the background save's 14;
+    # a slow one took 30 minutes to build alone (run 46433051004), and a part that gets stuck runs again.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
