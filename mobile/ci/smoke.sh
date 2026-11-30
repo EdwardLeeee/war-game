@@ -64,6 +64,17 @@ else
     echo "SMOKE Spotlight: no sudo, indexing left on"
 fi
 
+# A runner already short of memory before the tests (ceo 2026-12-01): its 按鈕不動 and background-
+# save runs crawl and get stuck (runs 46467470331, 46486988963, 46487201165: 1.2–4.6 GB in swap,
+# 3–9% free), and GitHub may cancel the whole job with nothing kept. The runners that ran smoothly
+# had no swap at all here (46467475829, 46483081479). 1 GB or more in swap now: stop with the
+# reason, to be run again; the free percentage jumps too much (4–68% on one runner) to judge by.
+swapped=$(sysctl -n vm.swapusage 2>/dev/null | sed -nE 's/.*used = ([0-9]+)(\.[0-9]+)?M.*/\1/p')
+if [ -n "${swapped}" ] && [ "${swapped}" -ge 1024 ]; then
+    echo "::error::this runner is short of memory before the tests (${swapped} MB in swap; $(mem)): run the job again"
+    exit 1
+fi
+
 start=$SECONDS
 xcodebuild test -project "${project}" -scheme AppSmoke -configuration Debug \
     -destination "id=${udid}" -derivedDataPath "${dd}" -resultBundlePath "${result}" \
