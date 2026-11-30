@@ -184,6 +184,8 @@ export function keepLine(view: GameView, town: number, state: number, owner: num
  */
 /** 市場's note on how prices move counts as seen after this long on the screen (or a trade made from its panel). */
 export const MARKET_NOTE_SEEN_MS = 4000;
+/** How far a pressed button's look takes it down (R6-25-01; r6.css .b.is-pressed, theme A: translateY(3px)). */
+const PRESSED_PX = 3;
 
 export const ORDER_TEXT = {
   advance: "攻擊：點地面或小地圖攻擊移動，遇到敵人就打；點敵人集中打它",
@@ -542,7 +544,10 @@ export class SelectionInfo {
   private showMore(): void {
     const more = this.more;
     if (more === null) return;
-    const below = this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight > 2;
+    // More below than a pressed button's look reaches past the foot: scrollHeight counts transforms, so a button on the
+    // body's last line, pressed, made a body that just fits 3 px "longer", the ⌄ row came and the panel grew 44 px under
+    // the finger, every button in it moving (#585's run: 市場's 買 100 糧 once its note was read, at 932 × 430).
+    const below = this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight > PRESSED_PX + 1;
     if (more.hidden === below) more.hidden = !below;
     // Its foot on the body's (the panel holds it; it takes no room, so its coming moves nothing).
     if (below) {

@@ -98,6 +98,12 @@ interface Results {
   /** Checked only that something one sees changed (not what it should be). */
   changedOnly: { scene: string; label: string }[];
   errors: string[];
+  /** ✕ and 收起 not where the user put them (R28-03 B; checkColumn): each scene's each kind once. */
+  layout: { scene: string; note: string }[];
+  /** What checkColumn measured right, each scene's each kind once (「伐木場：＋ 旁邊是收起（隔 6 px）」). */
+  layoutSeen: string[];
+  /** Buttons beside ✕, 收起 or 展開 (left of it, its line, within 16 px): listed, not judged (no one has ruled on them). */
+  neighbours: string[];
   done: boolean;
 }
 
@@ -163,7 +169,7 @@ export const KNOWN: readonly Known[] = [
   // R28-01 (只選遠程兵) and R28-02 (✕ and 收起), the user's choices 2026-11-28, fixed in this PR: none left.
 ];
 
-const results: Results = { line: {}, knownSeen: [], notCovered: [], steps: [], pressedList: [], notPressed: [], noReaction: [], changedOnly: [], errors: [], done: false };
+const results: Results = { line: {}, knownSeen: [], notCovered: [], steps: [], pressedList: [], notPressed: [], noReaction: [], changedOnly: [], errors: [], layout: [], layoutSeen: [], neighbours: [], done: false };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
@@ -199,7 +205,7 @@ function writeLines(detail?: StepRecord): void {
 let stepNo = 0;
 let seq = 0;
 let planned = 0;
-const counts = { movedCount: 0, pressedPx: 0, miss: 0, bad: 0, scenesMissed: 0, covered: 0 };
+const counts = { movedCount: 0, pressedPx: 0, miss: 0, bad: 0, scenesMissed: 0, covered: 0, layout: 0 };
 function setLine(next: Next | null, done = false): void {
   const moved = results.steps.flatMap((s) => s.moved.filter((m) => m.judged && m.known === undefined)).slice(0, 5);
   // KNOWN's (R28), each with the most measured: never hidden (ceo 2026-11-28).
@@ -221,7 +227,9 @@ function setLine(next: Next | null, done = false): void {
     scenesMissed: counts.scenesMissed,
     // A button one sees and cannot tap (something over its middle): not ok (#585: 收起 moved over 賣 100 木).
     covered: counts.covered,
-    ok: counts.movedCount === 0 && counts.miss === 0 && counts.bad === 0 && results.errors.length === 0 && counts.scenesMissed === 0 && counts.covered === 0,
+    // ✕ and 收起 not as the user put them, or not measured where they should have been (R28-03 B, ceo 2026-11-30).
+    layout: counts.layout,
+    ok: counts.movedCount === 0 && counts.miss === 0 && counts.bad === 0 && results.errors.length === 0 && counts.scenesMissed === 0 && counts.covered === 0 && counts.layout === 0,
     done,
   };
   results.done = done;
@@ -933,6 +941,93 @@ function buttonsIn(scene: Scene): Map<string, HTMLButtonElement> {
   return out;
 }
 
+// --- ✕ and 收起 ------------------------------------------------------------------------------------------------------
+
+/** The scenes with 派村民's −／＋ (a depot's panel): ＋ must have 收起 beside it. */
+const DEPOTS = new Set(["伐木場", "礦場", "糧倉"]);
+const layoutKinds = new Set<string>();
+const seenKinds = new Set<string>();
+const neighbourKinds = new Set<string>();
+/** Scenes got into, and whether any had 收起 pressed (then the folded pair must have been measured). */
+const entered = new Set<string>();
+let foldPressed = false;
+
+function layoutBad(scene: string, kind: string, note: string): void {
+  if (layoutKinds.has(`${scene}|${kind}`)) return;
+  layoutKinds.add(`${scene}|${kind}`);
+  results.layout.push({ scene, note });
+  counts.layout++;
+}
+
+function layoutSeen(scene: string, kind: string, note: string): void {
+  if (seenKinds.has(`${scene}|${kind}`)) return;
+  seenKinds.add(`${scene}|${kind}`);
+  results.layoutSeen.push(`${scene}：${note}`);
+}
+
+const px = (n: number) => Math.round(n);
+const rectText = (r: DOMRect) => `x${px(r.x)}–${px(r.right)} y${px(r.y)}–${px(r.bottom)}`;
+
+/**
+ * ✕ and 收起 in the panel's right column as the user put them (R28-03 B, the user 2026-11-28; ceo 2026-11-30): ✕ over
+ * 收起; folded, 展開 left of ✕ on its line (✕ the rightmost); 派村民's ＋ beside 收起, not ✕. A wrong one is a layout
+ * failure (not ok). What else lies beside them (left, on its line, within 16 px) is listed, not judged.
+ */
+function checkColumn(scene: string): void {
+  const frame = [...document.querySelectorAll<HTMLElement>(".sel-info")].find(visible);
+  if (frame === undefined) return;
+  const close = frame.querySelector<HTMLElement>(":scope > .sel-close");
+  const fold = frame.querySelector<HTMLElement>(":scope > .sel-fold");
+  if (close === null || fold === null || !visible(close) || !visible(fold)) return;
+  const c = close.getBoundingClientRect();
+  const f = fold.getBoundingClientRect();
+  const folded = frame.classList.contains("collapsed");
+  if (folded) {
+    if (Math.abs(c.y - f.y) <= 1 && f.right <= c.x + 0.5) layoutSeen(scene, "folded", `收起時「展開」在 ✕ 左邊、同一行（隔 ${px(c.x - f.right)} px）`);
+    else layoutBad(scene, "folded", `收起時「展開」和 ✕ 不是並排、✕ 在最右（展開 ${rectText(f)}，✕ ${rectText(c)}）`);
+  } else {
+    if (c.bottom <= f.y + 0.5 && Math.abs(c.x - f.x) <= 1) layoutSeen(scene, "order", "✕ 在收起上面");
+    else layoutBad(scene, "order", `✕ 不在收起上面（✕ ${rectText(c)}，收起 ${rectText(f)}）`);
+    const plus = [...frame.querySelectorAll<HTMLElement>('button[aria-label^="多派"]')].find(visible);
+    if (plus !== undefined) {
+      const p = plus.getBoundingClientRect();
+      const beside = [...frame.querySelectorAll<HTMLElement>("button")]
+        .filter((b) => b !== plus && visible(b))
+        .map((b) => ({ b, r: b.getBoundingClientRect() }))
+        .filter(({ r }) => r.x >= p.right - 1 && Math.min(r.bottom, p.bottom) - Math.max(r.y, p.y) > p.height / 2)
+        .sort((a, b) => a.r.x - b.r.x)[0];
+      if (beside?.b === fold) layoutSeen(scene, "plus", `＋ 旁邊是收起（隔 ${px(beside.r.x - p.right)} px）`);
+      else layoutBad(scene, "plus", `＋ 旁邊是 ${beside === undefined ? "沒有按鈕" : `「${labelOf(beside.b)}」`}，不是收起`);
+    }
+  }
+  // Beside them (left, its line, within 16 px): listed.
+  for (const [which, el] of [
+    ["✕", close],
+    [folded ? "展開" : "收起", fold],
+  ] as const) {
+    const r = el.getBoundingClientRect();
+    for (const b of frame.querySelectorAll<HTMLElement>("button")) {
+      if (b === close || b === fold || !visible(b)) continue;
+      const q = b.getBoundingClientRect();
+      const gap = r.x - q.right;
+      if (gap < -0.5 || gap > 16 || Math.min(q.bottom, r.bottom) - Math.max(q.y, r.y) <= Math.min(q.height, r.height) / 2) continue;
+      const kind = `${scene}|${which}|${norm(labelOf(b))}`;
+      if (neighbourKinds.has(kind)) continue;
+      neighbourKinds.add(kind);
+      results.neighbours.push(`${scene}：「${labelOf(b)}」在 ${which} 左邊，隔 ${px(gap)} px`);
+    }
+  }
+}
+
+/** At the end: what should have been measured and was not (a depot without ＋ beside 收起, 收起 pressed with the folded pair never seen). */
+function checkColumnMeasured(): void {
+  for (const scene of entered) {
+    if (DEPOTS.has(scene) && !seenKinds.has(`${scene}|plus`)) layoutBad(scene, "plus-unseen", "沒量到 ＋ 旁邊是什麼（派村民那一列不在、或 ✕／收起不在）");
+  }
+  if ([...entered].some((s) => DEPOTS.has(s) || /^(兵營|馬廄|靶場|法師館|主城|箭塔|民居|農田|市場)$/.test(s)) && ![...seenKinds].some((k) => k.endsWith("|order"))) layoutBad("（全部）", "order-unseen", "沒有一個面板量到 ✕ 和收起的上下");
+  if (foldPressed && ![...seenKinds].some((k) => k.endsWith("|folded"))) layoutBad("（全部）", "folded-unseen", "按了收起，卻沒量到收起時「展開」和 ✕ 並排");
+}
+
 // --- the run --------------------------------------------------------------------------------------------------------
 
 async function runScene(scene: Scene): Promise<void> {
@@ -942,6 +1037,7 @@ async function runScene(scene: Scene): Promise<void> {
     counts.scenesMissed++;
     return;
   }
+  entered.add(scene.name);
   const done = new Set<string>();
   for (let guard = 0; guard < 200; guard++) {
     if (!scene.holds() && !(await scene.enter())) {
@@ -950,6 +1046,7 @@ async function runScene(scene: Scene): Promise<void> {
       return;
     }
     await settle();
+    checkColumn(scene.name);
     const now = buttonsIn(scene);
     const next = [...now].find(([k]) => !done.has(k));
     if (next === undefined) return;
@@ -1018,6 +1115,7 @@ async function runScene(scene: Scene): Promise<void> {
     };
     results.steps.push(rec);
     results.pressedList.push({ scene: scene.name, label, times });
+    if (label === "收起選取資訊") foldPressed = true;
     if (typeof reaction === "string") results.noReaction.push({ scene: scene.name, label, reason: reaction });
     else if (reaction.kind === "changed" && rec.reaction === "ok") results.changedOnly.push({ scene: scene.name, label });
     else if (reaction.kind === "changed") results.noReaction.push({ scene: scene.name, label, reason: "不知道該有什麼反應，按了也看不到任何變化" });
@@ -1078,6 +1176,7 @@ export async function runStableButtons(): Promise<void> {
     // Not kept: nothing to put back.
   }
   results.notCovered = NOT_COVERED;
+  checkColumnMeasured();
   setLine(null, true);
   writeLines(results.steps.at(-1));
 }

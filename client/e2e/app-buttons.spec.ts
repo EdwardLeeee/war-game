@@ -68,6 +68,8 @@ for (let k = 1; k <= PARTS; k++) {
     console.log(`STABLE ${k}/${PARTS} 沒按 ${r.notPressed.length}：${r.notPressed.map((p) => `${p.scene}/${p.label}（${p.reason}）`).join("、")}`);
     console.log(`STABLE ${k}/${PARTS} 沒驗反應 ${r.noReaction.length}：${r.noReaction.map((p) => `${p.scene}/${p.label}（${p.reason}）`).join("、")}`);
     console.log(`STABLE ${k}/${PARTS} 只驗了有變化 ${r.changedOnly.length}：${r.changedOnly.map((p) => `${p.scene}/${p.label}`).join("、")}`);
+    console.log(`STABLE ${k}/${PARTS} ✕ 和收起量到 ${r.layoutSeen.length}：${r.layoutSeen.join("、")}`);
+    console.log(`STABLE ${k}/${PARTS} 在 ✕、收起、展開旁邊的按鈕（只列出）${r.neighbours.length}：${r.neighbours.join("、")}`);
     if (k === 1) console.log(`STABLE 沒涵蓋的面板 ${r.notCovered.length}：${r.notCovered.map((p) => `${p.panel}（${p.reason}）`).join("、")}`);
     for (const s of r.steps) {
       const judged = s.moved.filter((m) => m.judged && m.known === undefined);
@@ -76,6 +78,12 @@ for (let k = 1; k <= PARTS; k++) {
     expect(r.errors, "no errors").toEqual([]);
     expect(r.notPressed.filter((n) => /^(進不去|回不到)/.test(n.reason)).map((n) => `${n.scene}: ${n.reason}`), "every screen got into").toEqual([]);
     expect(r.notPressed.filter((n) => /^被蓋住/.test(n.reason)).map((n) => `${n.scene}/${n.label}: ${n.reason}`), "no button covered").toEqual([]);
+    // R28-03 B (the user 2026-11-28; ceo 2026-11-30): ✕ over 收起, 派村民's ＋ beside 收起 (not ✕), folded 展開 beside ✕.
+    expect(r.layout.map((l) => `${l.scene}: ${l.note}`), "✕ and 收起 as the user put them").toEqual([]);
+    for (const depot of ["伐木場", "礦場", "糧倉"]) {
+      if (r.pressedList.some((p) => p.scene === depot)) expect(r.layoutSeen.some((l) => l.startsWith(`${depot}：＋ 旁邊是收起`)), `${depot}: ＋ beside 收起 measured`).toBe(true);
+    }
+    if (r.pressedList.some((p) => p.label === "收起選取資訊")) expect(r.layoutSeen.some((l) => l.includes("收起時「展開」在 ✕ 左邊")), "folded: 展開 beside ✕ measured").toBe(true);
     // 軍團畫面's − and + (what the user saw jump), each kind's, where this part has it.
     if (r.pressedList.some((p) => p.scene === "軍團")) expect(r.pressedList.filter((p) => p.scene === "軍團" && /^(多要|少要) 1 名/.test(p.label)).length, "軍團畫面's − and +").toBeGreaterThanOrEqual(6);
     expect(r.steps.flatMap((s) => s.moved.filter((m) => m.judged && m.known === undefined).map((m) => `${s.scene}/${s.label}: ${m.key} ${m.kind} ${m.dx},${m.dy}`)), "no button moved over 1 px (but R28's known)").toEqual([]);
