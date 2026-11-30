@@ -423,7 +423,8 @@ def layers(name):
     team[..., 3] = np.asarray(weight, np.float32)
     team = Image.fromarray(team.astype(np.uint8), "RGBA")
     s_p = SRC / f"{name}_x3_shadow.png"
-    if s_p.exists() and not name.endswith("_front"):    # (a building's front layer: the piece under it has the shadow)
+    # (a building's front layer, art-v7.12's facings' too, outpost_<c>_<look>_front_f<f>: the piece under it has the shadow)
+    if s_p.exists() and not (name.endswith("_front") or name.rsplit("_f", 1)[0].endswith("_front")):
         a = Image.open(s_p).convert("RGBA").getchannel("A")
         # softened a little before the floor: the half-size, few-sample pass cut at the floor read as scattered dots
         # (art-v7 PR2 review 2); the light is a big soft sky anyway
