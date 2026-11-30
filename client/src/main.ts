@@ -67,6 +67,8 @@ export interface ProtoHook {
   simBuild: string;
   saved: () => Promise<SavedGame | null>;
   lastSave: SaveCost | null;
+  /** How many saves for 繼續上一局 were written (each kept one: app-away's then hidden's is one, ceo 2026-11-30). */
+  saves: number;
   /** 開一局要等多久 (D-091): the last start's load times. */
   loadTimes: () => LoadReport | null;
   /** 新手教學 (R25): where the tutorial is, or null when none runs. */
@@ -143,7 +145,7 @@ if (import.meta.env.PROD && __ART_TAG__ !== null && "serviceWorker" in navigator
   navigator.serviceWorker.register(`sw.js?tag=${encodeURIComponent(__ART_TAG__)}`).catch((err: unknown) => console.warn(`service worker: ${String(err)}`));
 }
 
-const hook: ProtoHook = { commit: __COMMIT__, screen: "start", ready: false, recordCode: code, logs: () => logs.list(), simBuild: __SIM_BUILD__, saved: () => saveStore.load(), lastSave: null, loadTimes: () => loadTimes.report, tutorial: () => tutor?.state() ?? null };
+const hook: ProtoHook = { commit: __COMMIT__, screen: "start", ready: false, recordCode: code, logs: () => logs.list(), simBuild: __SIM_BUILD__, saved: () => saveStore.load(), lastSave: null, saves: 0, loadTimes: () => loadTimes.report, tutorial: () => tutor?.state() ?? null };
 if (params.test) window.__proto = hook;
 
 let app: Application | null = null;
@@ -348,6 +350,8 @@ interface Kept {
   job: Promise<void>;
 }
 const kept = new WeakMap<Game, Kept>();
+/** The iOS app's app-away kept the game (goAway, below): hidden and pagehide after it, the game still paused, keep nothing. */
+let awayKept = false;
 function keptOf(g: Game): Kept {
   let k = kept.get(g);
   if (k === undefined) {
@@ -374,6 +378,14 @@ function keepGame(g: Game, why: KeepWhy): Promise<void> {
     k.uploaded = ticks;
     k.ended = over !== null;
   }
+  // Set before it is written (so a second event in the meantime writes nothing again), put back when it was not written
+  // (iOS freezing the page mid-write, WebKit aborting the transaction: mobile 2026-11-30), so the next event tries again.
+  const savedBefore = k.saved;
+  const unsave = () => {
+    if (k.saved !== ticks) return;
+    k.saved = savedBefore;
+    awayKept = false;
+  };
   if (save) k.saved = ticks;
   const s0 = performance.now();
   const screen = save ? g.screenState() : null;
@@ -381,7 +393,10 @@ function keepGame(g: Game, why: KeepWhy): Promise<void> {
   const screenMs = asked - s0;
   k.job = k.job.then(() =>
     g.exportLog().then((log) => {
-      if (log === null || log.jsonl === "") return;
+      if (log === null || log.jsonl === "") {
+        if (save) unsave();
+        return;
+      }
       const got = performance.now();
       const keepRecord = () => {
         if (!upload) return;
@@ -411,7 +426,9 @@ function keepGame(g: Game, why: KeepWhy): Promise<void> {
       // 繼續上一局's save first, the record (and its upload) once it is written (ceo 2026-11-24): going to the
       // background, iOS may freeze the page soon after, and WebKit then aborts an IndexedDB transaction under
       // way (bugs.webkit.org 202705); the save is what puts the game back.
-      return saveStore.save(saved).then(() => {
+      return saveStore.save(saved).then((written) => {
+        if (written) hook.saves++;
+        else unsave();
         hook.lastSave = { tick: log.tick, logBytes: log.jsonl.length, hashes: log.hashes.length, exportMs: got - asked, screenMs, receiveMs: g.logReceiveMs, buildMs: built - got, putMs: saveStore.lastPutMs };
         keepRecord();
       });
@@ -432,14 +449,24 @@ function forgetGame(g: Game, why: "end" | "restart"): Promise<void> {
 }
 
 // To the background (D-083): iPhone Safari may drop the page while it is away, with the game.
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") heartbeat.leave("away");
-  if (document.visibilityState === "hidden" && game !== null) void keepGame(game, "hidden");
-});
-window.addEventListener("pagehide", () => {
+// The iOS app says so itself as it loses the foreground (#590: app-away at sceneWillResignActive — Home, the app switcher,
+// Control Centre, Notification Centre, a call, the lock): hidden came too late there (some 0.3 s before the page froze)
+// or never (mobile's run 46372572084), so the game was neither paused nor kept. app-away does what hidden does (the user
+// 2026-11-30: all of them save and pause; game.ts pauses), and once: hidden and pagehide after it, the game still paused
+// there, keep nothing more (its last ticks, sent before the pause took, would be a second export and write). The web
+// page gets no app-away: hidden and pagehide as before.
+function goAway(from: "app" | "page"): void {
   heartbeat.leave("away");
-  if (game !== null) void keepGame(game, "hidden");
+  if (game === null) return;
+  if (from === "page" && awayKept && game.paused) return;
+  awayKept = from === "app";
+  void keepGame(game, "hidden");
+}
+document.addEventListener("app-away", () => goAway("app"));
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") goAway("page");
 });
+window.addEventListener("pagehide", () => goAway("page"));
 
 /** 美術 the game on screen is drawn with: x3, x2, test, or off (none chosen, or they would not load). */
 function artInUse(): string {

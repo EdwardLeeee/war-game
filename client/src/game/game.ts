@@ -523,6 +523,14 @@ export class Game implements GestureHost {
     };
     document.addEventListener("visibilitychange", hidden);
     this.cleanups.push(() => document.removeEventListener("visibilitychange", hidden));
+    // The iOS app losing the foreground (#590, app-away; the user 2026-11-30: Home, the app switcher, Control Centre, a
+    // call, the lock all pause): as hidden, without waiting for it (it came too late there, or never; main.ts keeps the game).
+    const appAway = () => {
+      this.lab.lab.spoil("量測期間頁面切到背景");
+      this.pause();
+    };
+    document.addEventListener("app-away", appAway);
+    this.cleanups.push(() => document.removeEventListener("app-away", appAway));
     const portrait = window.matchMedia("(orientation: portrait)");
     const upright = () => {
       if (portrait.matches) this.pause();

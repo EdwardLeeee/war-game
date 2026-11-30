@@ -162,6 +162,46 @@ async function spoilSave(page: Page, what: "build" | "hash" | "screen"): Promise
   }, what);
 }
 
+test("app 失去前景（app-away，#590；使用者 2026-11-30 選都暫停）：存一次、暫停、有「繼續」；之後才到的 hidden 和 pagehide 不再寫（ceo 2026-11-30）", async ({ page }) => {
+  test.setTimeout(120_000);
+  const check = watchErrors(page);
+  // The game is sent once it is kept (abandoned, hidden): answered here.
+  await catchUploads(page);
+  await page.goto(`./${QUERY}`);
+  await page.getByRole("button", { name: "開始" }).tap();
+  await page.waitForFunction(() => window.__proto?.ready === true);
+  // More than a minute (a shorter game is not kept).
+  await page.waitForFunction(() => (window.__proto?.game?.header().tick ?? 0) > 1300, null, { timeout: 60_000 });
+  const saves = () => page.evaluate(() => window.__proto?.saves ?? -1);
+  // What the iOS app sends as it loses the foreground (no data; the web page never gets it).
+  const at = await page.evaluate(() => {
+    const t = window.__proto?.game?.header().tick ?? -1;
+    document.dispatchEvent(new CustomEvent("app-away"));
+    return t;
+  });
+  await expect.poll(async () => (await header(page)).paused).toBe(true);
+  await expect(page.getByRole("button", { name: "繼續", exact: true })).toBeVisible();
+  await expect.poll(async () => (await saved(page))?.tick ?? -1, { timeout: 15_000 }).toBeGreaterThanOrEqual(at);
+  // Written, and nothing more while it stays paused (no minute's save either).
+  let n = await saves();
+  await expect.poll(async () => {
+    const was = n;
+    n = await saves();
+    return n === was && n > 0;
+  }, { intervals: [1000] }).toBe(true);
+  const kept = await saved(page);
+  // Then what WebKit sends late, or at all: hidden, pagehide. Nothing exported or written again.
+  await visibility(page, "hidden");
+  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await page.waitForTimeout(1500);
+  expect(await saves()).toBe(n);
+  expect((await saved(page))?.tick).toBe(kept?.tick);
+  expect((await header(page)).paused).toBe(true);
+  await visibility(page, "visible");
+  await expect(page.getByRole("button", { name: "繼續", exact: true })).toBeVisible();
+  check();
+});
+
 test("網站已經更新（模擬的 build 不同）：「繼續上一局」變灰，寫明不能繼續，開始是主要按鈕；開新局就清掉存的那一局（D-083）", async ({ page }, info) => {
   test.setTimeout(120_000);
   const check = watchErrors(page);
