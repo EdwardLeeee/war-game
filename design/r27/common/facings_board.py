@@ -141,7 +141,7 @@ def check_text(texts):
 def board(title, lines, body, out, texts):
     check_text([title, *lines, *texts])
     pad = 40
-    head = 64 + 40 * len(lines)
+    head = 100 + 40 * len(lines)
     img = Image.new("RGBA", (body.width + 2 * pad, body.height + head + pad), BG + (255,))
     d = ImageDraw.Draw(img)
     d.text((pad, 24), title, font=font(44), fill=INK)
@@ -174,7 +174,7 @@ def states_board(root, c, out):
     culture = "東陸" if c == "E" else "西陸"
     board(f"R27-04-正式圖-{culture}-八朝向-phone",
           [f"{culture}哨所的 6 個狀態 × 8 個朝向，照 client 的畫法從 art-v7.12 的圖集畫出來（facings[f]）。",
-           "淡黃虛線＝擋路的 3×3；金色箭頭＝朝向 f 的路朝外的方向（spec 第 1 節）；斜的（f 奇數）是縮小版。",
+           "淡黃虛線＝擋路的 3×3；金色箭頭＝朝向 f 的路朝外的方向（spec 第 1 節，畫在最上層）；斜的（f 奇數）是縮小版。",
            f"蓋好、受損的牆頂站 {CREW} 名槍兵（駐守最多 6 名），站在那個朝向的 stand_m，前面那層蓋在兵上面。"],
           body, out / f"R27-04-正式圖-{culture}-八朝向-phone.png", texts)
 
