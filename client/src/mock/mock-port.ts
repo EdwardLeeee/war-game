@@ -218,6 +218,25 @@ function mockRulesMarket(): Rules {
   return { ...MOCK_RULES_R7, buildings: on.buildings, features: { ...(MOCK_RULES_R7.features as Features), market: true }, market: on.market };
 }
 
+/**
+ * `?market=1&outpost=1&hide=1` (the test page 按鈕不動, ceo 2026-12-01: its 哨所 too): the market's world with the 3 × 3
+ * outpost's rules, ours only (no enemy's by it: the other screens' world as it was).
+ */
+function mockRulesMarketOutpost(): Rules {
+  const m = mockRulesMarket();
+  // Indexed by type (some kinds absent): the outpost's set at its place.
+  const buildings = [...m.buildings];
+  const post = MOCK_RULES_OUTPOST_HIDE.buildings[BuildingType.Outpost];
+  if (post !== undefined) buildings[BuildingType.Outpost] = post;
+  return {
+    ...m,
+    buildings,
+    features: { ...(m.features as Features), outpost: true, outpostHide: true },
+    outpost: MOCK_RULES_OUTPOST_HIDE.outpost,
+    towerReach: MOCK_RULES_OUTPOST_HIDE.towerReach,
+  };
+}
+
 /** `?walls=1`: D-096's gates and walls on (with round 7's), the simulation's values. */
 export const MOCK_RULES_WALLS: Rules = {
   ...MOCK_RULES_R7,
@@ -438,7 +457,7 @@ export class MockPort implements SimPort {
     this.walls = walls;
     this.siege = siege;
     // No crystal (D-135), as the simulation sends its rules now.
-    this.rules = noCrystal(keep ? mockRulesKeep() : market ? mockRulesMarket() : siege ? MOCK_RULES_SIEGE : walls ? MOCK_RULES_WALLS : outpost === "hide" ? MOCK_RULES_OUTPOST_HIDE : outpost ? MOCK_RULES_OUTPOST : round7 ? MOCK_RULES_R7 : MOCK_RULES);
+    this.rules = noCrystal(keep ? mockRulesKeep() : market && outpost === "hide" ? mockRulesMarketOutpost() : market ? mockRulesMarket() : siege ? MOCK_RULES_SIEGE : walls ? MOCK_RULES_WALLS : outpost === "hide" ? MOCK_RULES_OUTPOST_HIDE : outpost ? MOCK_RULES_OUTPOST : round7 ? MOCK_RULES_R7 : MOCK_RULES);
     // 雙河關 (D-115) reaches the screen as a random map does (PROTOCOL.md: mapInfo.mode "random").
     this.randomMap = map !== "fixed";
     this.gallery = gallery;
@@ -795,9 +814,11 @@ export class MockPort implements SimPort {
     // D-080: our outpost north of the barracks, and the enemy's, holding, by its barracks.
     if (this.outpost) {
       this.building(ME, BuildingType.Outpost, 12, 66);
-      const foe = this.building(FOE, BuildingType.Outpost, 31, 61);
-      foe.hold = true;
-      if (this.hide) foe.crew = 5;
+      if (!this.market) {
+        const foe = this.building(FOE, BuildingType.Outpost, 31, 61);
+        foe.hold = true;
+        if (this.hide) foe.crew = 5;
+      }
     }
 
     const town = (size: TownSize, cx: number, cy: number, state: TownState, owner: number, timer = 0, total = 0, militia = 0) => {
