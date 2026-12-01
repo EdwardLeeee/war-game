@@ -269,6 +269,13 @@ function context(): string {
 }
 
 /** What is measured: every button, the panels and the legion's texts (only buttons judged). */
+/**
+ * Markers over the battlefield, not the interface's buttons (ceo 2026-12-01: 「鏡頭移到哨所」 moved ±1.17 px as the
+ * soldiers walked): 進駐's tags on buildings and its arrows at the screen's edge (ui/enter-layer.ts), placed from where
+ * the buildings and the selected soldiers are on the map. Their moves are listed, not judged; a tap on one is still
+ * checked (on it, not covered, its reaction). Only these: any other button that moves is judged as ever.
+ */
+const MAP_MARKERS = ".enter-layer";
 const MEASURED = "button, .sel-info, .sel-bar, .dialog-card, .sel-info > *, .sel-info .group-actions, .sel-info .group-places > *, .sel-info .group-row, .sel-info .group-type, .sel-info .group-has, .sel-info .group-want, .sel-info .sel-head, .sel-info .group-places, .sel-info .sel-more, .sel-info .queue";
 const PANELS = ".dialog, .sel-info, .sel-bar, .cmds, .groups, .controls, .res-bar, .lab, #hud";
 
@@ -280,6 +287,8 @@ interface Place {
   w: number;
   h: number;
   button: boolean;
+  /** On the battlefield, not the interface (MAP_MARKERS): where it is follows the map and the soldiers. */
+  map: boolean;
 }
 
 function keyOf(e: HTMLElement, count: Map<string, number>): string {
@@ -300,7 +309,7 @@ function placeOf(e: HTMLElement): Place {
     ly += n.offsetTop;
   }
   const r = e.getBoundingClientRect();
-  return { lx, ly, vx: r.x, vy: r.y, w: e.offsetWidth, h: e.offsetHeight, button: e.matches("button") };
+  return { lx, ly, vx: r.x, vy: r.y, w: e.offsetWidth, h: e.offsetHeight, button: e.matches("button"), map: e.closest(MAP_MARKERS) !== null };
 }
 
 function placesNow(): Map<string, { el: HTMLElement; at: Place }> {
@@ -383,7 +392,7 @@ function watch(step: number, tapped: string, tappedKey: string): { stop: () => {
         const v = Math.max(Math.abs(d.dx), Math.abs(d.dy));
         if (v <= MOVE_PX) continue;
         const w = worst.get(`${kind}|${k}`);
-        const judged = a.button && kind !== "size" && !other;
+        const judged = a.button && !a.map && kind !== "size" && !other;
         if (judged && why.length === 0) why = [...outlineDiff(baseOutline, panelsNow().flatMap(outline)), `rows then: ${baseRows}`, `rows now: ${panelRows()}`];
         // A judged move is kept over a bigger one on another screen.
         if (w === undefined || (judged && !w.judged) || (judged === w.judged && v > Math.max(Math.abs(w.dx), Math.abs(w.dy)))) worst.set(`${kind}|${k}`, { step, tapped, key: k, kind, dx: d.dx, dy: d.dy, judged, ...(other ? { otherScreen: true } : {}) });
@@ -723,7 +732,13 @@ function reactionFor(label: string, el: HTMLElement): Reaction | string {
     [/^展開選取資訊$/, /^收起選取資訊$/],
   ];
   const flip = FLIPS.find(([a]) => a.test(label));
-  if (flip !== undefined) return exact(() => null, () => settled(() => (hasLabel(flip[1]) ? "" : `按了應該出現「${flip[1].source.replace(/[\^$]/g, "")}」，沒有`)));
+  // Not come: what the screen was then (ceo 2026-12-01: 取消進駐 once left 進駐點建築 away in the app, never here in 30):
+  // the mode, how many selected, the buttons one sees, so that the next time says why.
+  if (flip !== undefined)
+    return exact(
+      () => null,
+      () => settled(() => (hasLabel(flip[1]) ? "" : `按了應該出現「${flip[1].source.replace(/[\^$]/g, "")}」，沒有（模式 ${hook().mode()}、選了 ${hook().selection().units.length} 名、看得到的按鈕：${labelsNow().slice(0, 16).join("／")}）`)),
+    );
   m = /^(.+)：(開|關|暫停)$/.exec(label) ?? /^(.+目前)：(開|暫停)$/.exec(label);
   if (m !== null) {
     const head = m[1];
