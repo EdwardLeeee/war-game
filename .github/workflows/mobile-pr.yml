@@ -71,6 +71,13 @@ jobs:
     # a slow one took 30 minutes to build alone (run 46433051004), and a part that gets stuck runs again.
     timeout-minutes: 120
     steps:
+      # The runner's memory as the job starts (ceo 2026-12-01), to see whether a runner short of it
+      # is different from the start: its RAM, swap in use and the free percentage. Never fails.
+      - name: Runner memory at the start
+        run: |
+          echo "RAM: $(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1048576 )) MB"
+          sysctl vm.swapusage || true
+          memory_pressure 2>/dev/null | tail -n 1 || true
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:

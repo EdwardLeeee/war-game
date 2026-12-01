@@ -218,16 +218,6 @@ final class SmokeUITests: XCTestCase {
             log("STABLE skipped: no stable-buttons line (this build has no client/src/lab/stable-buttons.ts)")
             return
         }
-        // A part asked for: the page must run that part. A page without parts runs everything at
-        // part 1 (smoke.sh then runs no other part) and nothing at the others.
-        if let part, let opening = stable(line.label) {
-            if opening.part == nil {
-                log("STABLE page has no parts: \(part == 1 ? "the whole page as part 1" : "nothing to run as part \(part)")")
-                if part > 1 { return }
-            } else if opening.part != part {
-                throw stop("asked for part \(part), the page runs part \(opening.part ?? -1)")
-            }
-        }
         // The page's whole account, written at the end of each step (client, 2026-11-27): which boxes
         // moved and by how much, where each tap landed, whether the reaction was right.
         let detail = first(.staticText, "label BEGINSWITH %@", "stable-detail ")
@@ -245,12 +235,26 @@ final class SmokeUITests: XCTestCase {
         // finished next a second time and tapped the old place again, hitting another button), or
         // by step on a page without seq. Nothing is tapped again until the page asks anew.
         var tapped: String?
+        var partChecked = false
         var seenStep = -1
         var since = Date()
         let end = Date().addingTimeInterval(3000)
         while Date() < end {
             let label = line.label
             guard let s = stable(label) else { throw stop("unreadable stable-buttons line: \(label)") }
+            // A part asked for: the page must run that part, as its first line that asks for a tap
+            // (or ends) says. Not its very first line: the page writes one (part 0) as it loads,
+            // before it reads ?part= (run 46479702064: every part failed on it). A page without
+            // parts runs everything at part 1 (smoke.sh then runs no other part), nothing at others.
+            if let part, !partChecked, s.next != nil || s.done {
+                partChecked = true
+                if s.part == nil {
+                    log("STABLE page has no parts: \(part == 1 ? "the whole page as part 1" : "nothing to run as part \(part)")")
+                    if part > 1 { return }
+                } else if s.part != part {
+                    throw stop("asked for part \(part), the page runs part \(s.part ?? -1)")
+                }
+            }
             if s.done {
                 readDetail("at the end", label)
                 log("STABLE \(label)")
