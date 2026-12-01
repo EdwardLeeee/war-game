@@ -22,8 +22,8 @@ test("已知清單是空的（R28 的兩項已照使用者 2026-11-28 選的修�
   expect(KNOWN.map((k) => `${k.r28} ${k.item}`)).toEqual([]);
 });
 
-test("例外清單只有這兩顆，而且只放過反應（ceo 2026-12-01：#585 先收，下一支清空）", () => {
-  expect(REACTION_EXCEPTIONS.map((e) => `${e.scene} ${e.label.source}`)).toEqual(["箭塔 ^沒編隊的 [0-9]+ 名召回$", "糧倉 ^多派 1 名村民採糧$"]);
+test("例外清單只有這三顆，而且只放過反應（ceo 2026-12-01：#585 先收，下一支清空）", () => {
+  expect(REACTION_EXCEPTIONS.map((e) => `${e.scene} ${e.label.source}`)).toEqual(["箭塔 ^沒編隊的 [0-9]+ 名召回$", "糧倉 ^多派 1 名村民採糧$", "箭塔 ^全部離開$"]);
 });
 
 const PARTS = 4;

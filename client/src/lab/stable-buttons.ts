@@ -176,6 +176,7 @@ export interface Known {
 export const REACTION_EXCEPTIONS: readonly { scene: string; label: RegExp; note: RegExp; why: string }[] = [
   { scene: "箭塔", label: /^沒編隊的 [0-9]+ 名召回$/, note: /^召回以後兵沒有走出去/, why: "前面叫兵超過現有的兵，還有等新兵的名額，召回出來的兵像是又被叫回去（推測；下一支用真的模擬查證）" },
   { scene: "糧倉", label: /^多派 1 名村民採糧$/, note: /按了沒造成變化：附近在採的人數/, why: "派出去的村民去種主城旁的田，算給主城，這座糧倉一直是 0（假世界造不出來）" },
+  { scene: "箭塔", label: /^全部離開$/, note: /^兵沒有走出去/, why: "同箭塔召回：前面叫兵超過現有的兵，還有等新兵的名額，離開的兵像是又被叫回去，所以一直不是 0（推測；下一支用真的模擬查證，ceo 2026-12-01 選 A）" },
 ];
 
 export const KNOWN: readonly Known[] = [
