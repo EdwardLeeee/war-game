@@ -67,14 +67,23 @@ mem() {
 echo "SMOKE memory before the tests: $(mem)"
 
 start=$SECONDS
+# The Swift packages from ci/packages.sh's folder (Capacitor's frameworks, fetched with retries).
 xcodebuild test -project "${project}" -scheme AppSmoke -configuration Debug \
     -destination "id=${udid}" -derivedDataPath "${dd}" -resultBundlePath "${result}" \
+    -clonedSourcePackagesDirPath "${RUNNER_TEMP:-/tmp}/spm" \
     -parallel-testing-enabled NO -skip-testing:AppUITests/SmokeUITests/testViewFacts \
     -skip-testing:AppUITests/SmokeUITests/testViewFactsSafari -skip-testing:AppUITests/SmokeUITests/testStableButtons \
     -skip-testing:AppUITests/SmokeUITests/testBackgroundTrips >"${out}/xcodebuild.log" 2>&1
 status=$?
 echo "xcodebuild test: exit ${status} after $((SECONDS - start)) s (build and test)"
 grep -E '^SMOKE |error:|Test Case .*(passed|failed)|XCTAssert|\*\* TEST' "${out}/xcodebuild.log" | tail -n 80
+# No app built for the simulator: nothing after can run (ceo 2026-12-01: run 46638753664, its
+# packages not fetched, failed every test after in seconds for 10 minutes); stopped here.
+if [ ! -d "${dd}/Build/Products/Debug-iphonesimulator/App.app" ]; then
+    tail -n 40 "${out}/xcodebuild.log"
+    echo "::error::the app did not build for the simulator (xcodebuild exit ${status}); no test after it run"
+    exit 1
+fi
 grep -o 'SMOKE .*' "${out}/xcodebuild.log" >"${out}/smoke.txt" || true
 # The tests' "WARNING:" lines (a tap that never reached the page or never became a click, then one
 # that went on; a Home press over 5 s: ceo 2026-12-01) as the run's warnings, into warnings.txt too;
