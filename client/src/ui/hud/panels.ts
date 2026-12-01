@@ -1656,8 +1656,11 @@ export class SelectionInfo {
       whose.setAttribute("role", "group");
       whose.setAttribute("aria-label", "留守的編隊");
       this.updaters.push(() => {
-        const n = `${this.host.garrison(id)}`;
+        const kept = this.host.garrison(id);
+        const n = `${kept}`;
         if (count.textContent !== n) count.textContent = n;
+        // Grey at 0, as 少派 1 名 at a mine or granary with nobody gathering (ceo 2026-12-01).
+        minus.disabled = kept === 0;
         const groups = this.host.garrisonGroups(id).filter((g) => g.n > 0);
         const key = groups.map((g) => `${g.group}:${g.n}`).join(",");
         if (whose.dataset.key === key) return;

@@ -1196,7 +1196,7 @@ test("留守的兵離開選取（使用者 2026-10-22 回報）：選著編隊 1
   expect(await garrison(page, 0)).toEqual([stays]);
 });
 
-test("留守的兵離開選取：只選了他時選取變空，選取資訊收掉，不留著舊的單位", async ({ page }) => {
+test("留守的兵離開選取：只選了他時選取變空，選取資訊收掉，不留著舊的單位；城鎮的少留守 1 名到 0 就變灰（ceo 2026-12-01，和礦場、糧倉的少派一樣）", async ({ page }) => {
   const [stays] = await ownIds(page, [1]);
   await place(page, [stays], [{ x: 30, y: 66 }]);
   await select(page, [stays]);
@@ -1208,6 +1208,18 @@ test("留守的兵離開選取：只選了他時選取變空，選取資訊收�
   await expect.poll(() => garrison(page, 0)).toEqual([stays]);
   await expect.poll(async () => (await selection(page))?.units).toEqual([]);
   await expect(page.locator(".sel-info")).toBeHidden();
+  // The town's panel: 1 kept, − on; − once: 0, and − grey.
+  await centre(page, 30, 66);
+  await tap(page, await townSpot(page));
+  const panel = page.locator(".sel-info");
+  const kept = panel.getByRole("status", { name: "留守幾名" });
+  const less = panel.getByRole("button", { name: "少留守 1 名" });
+  await expect(kept).toHaveText("1");
+  await expect(less).toBeEnabled();
+  await less.tap();
+  await expect(kept).toHaveText("0");
+  await expect(less).toBeDisabled();
+  expect(await garrison(page, 0)).toEqual([]);
 });
 
 test("留守：搶也預設留最少駐軍數（小鎮 1 名，D-084）；所有的兵都留守時，全軍會說明", async ({ page }) => {
