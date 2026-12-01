@@ -2153,7 +2153,7 @@ export class Game implements GestureHost {
       const taken = workers.some((w) => w.gathers === Resource.Food && w.at !== null && w.at.x === centre.x && w.at.y === centre.y);
       farms.push({ id: b[o + BuildingField.id], cx, cy, size: view.rules.buildings[BuildingType.Farm]?.size ?? 3, taken });
     }
-    const to = sendTarget(depot, resource, nodes, farms);
+    const to = sendTarget(depot, resource, nodes, farms, this.depots());
     if ("error" in to) {
       this.depotSay(building, to.error);
       return;

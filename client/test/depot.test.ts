@@ -67,16 +67,42 @@ test("＋派去哪：木、金去 10 格內最近的樹、金礦；糧先去沒�
     { id: 13, kind: NodeKind.GoldMine, cx: 10, cy: 10 + 4 + DEPOT_REACH + 2, amount: 800 },
     { id: 14, kind: NodeKind.Berries, cx: 9, cy: 15, amount: 50 },
   ];
-  assert.deepEqual(sendTarget(city, Resource.Wood, nodes, []), { node: 11 }, "the nearest tree left");
-  assert.deepEqual(sendTarget(city, Resource.Gold, nodes, []), { error: "附近沒有金礦" }, "beyond reach");
+  assert.deepEqual(sendTarget(city, Resource.Wood, nodes, [], [city]), { node: 11 }, "the nearest tree left");
+  assert.deepEqual(sendTarget(city, Resource.Gold, nodes, [], [city]), { error: "這座礦場附近沒有金礦" }, "beyond reach");
   const farms = [
     { id: 20, cx: 15, cy: 10, size: 3, taken: true },
     { id: 21, cx: 16, cy: 14, size: 3, taken: false },
   ];
-  assert.deepEqual(sendTarget(city, Resource.Food, nodes, farms), { farm: 21 }, "a free farm before berries");
-  assert.deepEqual(sendTarget(city, Resource.Food, nodes, [farms[0]]), { node: 14 }, "berries when every farm is worked");
-  assert.deepEqual(sendTarget(city, Resource.Food, [], []), { error: NO_FARM_TEXT });
-  assert.equal(NO_FARM_TEXT, "附近沒有空田，先蓋農田");
+  assert.deepEqual(sendTarget(city, Resource.Food, nodes, farms, [city]), { farm: 21 }, "a free farm before berries");
+  assert.deepEqual(sendTarget(city, Resource.Food, nodes, [farms[0]], [city]), { node: 14 }, "berries when every farm is worked");
+  assert.deepEqual(sendTarget(city, Resource.Food, [], [], [city]), { error: NO_FARM_TEXT });
+  assert.equal(NO_FARM_TEXT, "這座糧倉附近沒有空田");
+});
+
+test("＋只派去最近的倉庫是這一棟的地方（ceo 2026-12-01：主城旁的糧倉派人去主城旁的田，算給主城，糧倉的人數不變）；沒有就說，不派", () => {
+  // A granary south of the city; field A between them (nearer the city), field B beyond the granary (its own).
+  const granary2: Depot = { id: 5, cx: 12, cy: 22, size: 2, accepts: [Resource.Food] };
+  const all = [city, granary2];
+  const fieldA = { id: 40, cx: 11, cy: 15, size: 3, taken: false };
+  const fieldB = { id: 41, cx: 12, cy: 29, size: 3, taken: false };
+  assert.equal(depotFor({ x: 12.5, y: 16.5 }, Resource.Food, all), city.id, "field A's food goes to the city");
+  assert.deepEqual(sendTarget(granary2, Resource.Food, [], [fieldA], all), { error: "這座糧倉附近沒有空田" }, "not the city's field");
+  assert.deepEqual(sendTarget(granary2, Resource.Food, [], [fieldA, fieldB], all), { farm: 41 }, "its own, though A is nearer");
+  // Berries alike.
+  const berriesByCity = { id: 42, kind: NodeKind.Berries, cx: 12, cy: 15, amount: 50 };
+  assert.deepEqual(sendTarget(granary2, Resource.Food, [berriesByCity], [], all), { error: "這座糧倉附近沒有空田" });
+  // A lumber camp south of the city: a tree by the city is the city's.
+  const camp2: Depot = { id: 6, cx: 10, cy: 19, size: 2, accepts: [Resource.Wood] };
+  const byCity = { id: 43, kind: NodeKind.Tree, cx: 12, cy: 15, amount: 100 };
+  const own = { id: 44, kind: NodeKind.Tree, cx: 11, cy: 24, amount: 100 };
+  assert.deepEqual(sendTarget(camp2, Resource.Wood, [byCity], [], [city, camp2]), { error: "這座伐木場附近沒有樹" });
+  assert.deepEqual(sendTarget(camp2, Resource.Wood, [byCity, own], [], [city, camp2]), { node: 44 });
+  // Crystal goes where it may all the same, the line saying where it is brought (the user 2026-10-20).
+  const mine2: Depot = { id: 7, cx: 10, cy: 19, size: 2, accepts: [Resource.Gold, Resource.Crystal] };
+  const vein = { id: 45, kind: NodeKind.CrystalVein, cx: 12, cy: 15, amount: 150 };
+  assert.deepEqual(sendTarget(mine2, Resource.Crystal, [vein], [], [city, mine2]), { node: 45 });
+  const gold = { id: 46, kind: NodeKind.GoldMine, cx: 12, cy: 15, amount: 400 };
+  assert.deepEqual(sendTarget(mine2, Resource.Gold, [gold], [], [city, mine2]), { error: "這座礦場附近沒有金礦" });
 });
 
 test("面板：糧倉、伐木場各一列，礦場金、晶兩列（使用者 2026-10-20）；主城不顯示（D-070），但照樣算存放建築", () => {
@@ -111,8 +137,8 @@ test("礦場的晶：＋派閒置的、再從採糧木金的調（採晶的、�
     { id: 32, kind: NodeKind.GoldMine, cx: 42, cy: 11, amount: 400 },
     { id: 33, kind: NodeKind.CrystalVein, cx: 40, cy: 10 + 2 + DEPOT_REACH + 1, amount: 150 },
   ];
-  assert.deepEqual(sendTarget(mine, Resource.Crystal, nodes, []), { node: 30 }, "the nearest vein left, not the gold");
-  assert.deepEqual(sendTarget(mine, Resource.Crystal, [nodes[1], nodes[2], nodes[3]], []), { error: "附近沒有晶脈" }, "spent, gold or beyond reach");
+  assert.deepEqual(sendTarget(mine, Resource.Crystal, nodes, [], [city, mine]), { node: 30 }, "the nearest vein left, not the gold");
+  assert.deepEqual(sendTarget(mine, Resource.Crystal, [nodes[1], nodes[2], nodes[3]], [], [city, mine]), { error: "附近沒有晶脈" }, "spent, gold or beyond reach");
 });
 
 test("礦場的晶：－拿走離礦場最遠、採晶送回這座礦場的；晶脈離主城比較近時，晶送回主城，訊息條要說", () => {
