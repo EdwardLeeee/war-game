@@ -319,12 +319,12 @@ quiet_sim() { # (b): the simulator's widget and background services removed till
     done
     echo "SPIKE (b): ${n} of ${tried} services removed"
 }
-spike_part() { # spike_part <label> <link>
+spike_part() { # spike_part <label> <link> [part, 1]
     local t t0 code=0
     spike_restart "$1"
     t=$SECONDS
     t0=$(date +%s)
-    stable_run "$1" "$2" 1 1 || code=$?
+    stable_run "$1" "$2" 1 "${3:-1}" || code=$?
     echo "SPIKE $1: exit ${code} in $(minutes "${t}") min; $(peak "${t0}"); $(grep -o 'STABLE stable-buttons {.*' "${out}/$1.txt" | tail -n 1 | cut -c1-160)" | tee -a "${out}/spike.txt"
 }
 spike_bg() { # spike_bg <label> <美術: off|default> <(b): 1|0>
@@ -341,12 +341,14 @@ spike_bg() { # spike_bg <label> <美術: off|default> <(b): 1|0>
     xcrun simctl terminate "${udid}" com.edwardleeee.wargame >/dev/null 2>&1 || true
     echo "SPIKE $1: exit ${code} in $(minutes "${t}") min; $(peak "${t0}"); $(grep -E 'SPIKE art|done' "${out}/$1.txt" | tr '\n' ' ' | cut -c1-200)" | tee -a "${out}/spike.txt"
 }
-spike_part stable-gc0 mobile-stable-buttons-1-gc0
-spike_part stable-gc1 mobile-stable-buttons-1
-spike_bg bg-bd off 1
-spike_bg bg-d off 0
-spike_bg bg-b default 1
-spike_bg bg-base default 0
+# SPIKE res (ceo 2026-12-01; client #609: ?test=1&res=0.5 draws the battlefield's canvas at 0.5,
+# the page and its buttons as ever): one part, res=0.5 against as built (2), twice in turn, on one
+# runner; this branch's part is SPIKE_PART (mobile/res-spike-3, -4).
+SPIKE_PART=3
+spike_part "p${SPIKE_PART}-r05" "mobile-stable-buttons-${SPIKE_PART}-r05" "${SPIKE_PART}"
+spike_part "p${SPIKE_PART}-r2" "mobile-stable-buttons-${SPIKE_PART}" "${SPIKE_PART}"
+spike_part "p${SPIKE_PART}-r05b" "mobile-stable-buttons-${SPIKE_PART}-r05" "${SPIKE_PART}"
+spike_part "p${SPIKE_PART}-r2b" "mobile-stable-buttons-${SPIKE_PART}" "${SPIKE_PART}"
 echo "SPIKE summary:"
 cat "${out}/spike.txt"
 [ -n "${GITHUB_STEP_SUMMARY:-}" ] && { echo '```'; cat "${out}/spike.txt"; echo '```'; } >>"${GITHUB_STEP_SUMMARY}"

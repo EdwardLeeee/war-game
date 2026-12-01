@@ -494,6 +494,8 @@
       ["mobile-art-default", "#art-default", 226],
       // The gestures' stand-in (fakeGestures above), checked by smoke.sh like stable=fake.
       ["mobile-stable-gestures", "./?test=1&mock=1&stable=gestures", 258],
+      // SPIKE res (never merged): each part with the battlefield drawn at 0.5 (client #609).
+      ...[1, 2, 3, 4].map((k) => [`mobile-stable-buttons-${k}-r05`, `./?test=1&mock=1&stable=1&part=${k}&res=0.5`, 290 + 28 * (k - 1)]),
     ].map(([name, href, top]) => {
       const a = document.createElement("a");
       a.id = a.textContent = name;
