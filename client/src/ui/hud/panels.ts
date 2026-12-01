@@ -1316,6 +1316,15 @@ export class SelectionInfo {
         }
         out.disabled = n === 0;
         for (const call of calls) call.disabled = n + coming >= holds;
+        // 主城 (ceo 2026-12-01, R28-05's case met in the app's run 46544327523): soldiers in it or on their way (召回's line
+        // there, or kept for them), the queue's line kept too, five empty places, from the same tap (叫…躲進來): training
+        // then fills it, 召回 under it not pushed down. None in it: none kept (the panel not a line taller for nothing).
+        if (queue !== null && type === BuildingType.MainCity) {
+          const slots = queue.querySelectorAll(":scope > .queue-slot");
+          const want = queue.querySelector(".queue-item") === null && (n > 0 || coming > 0);
+          if (want && slots.length === 0) for (let i = 0; i < 5; i++) el("span", queue, "seat empty queue-slot").setAttribute("aria-hidden", "true");
+          if (!want && slots.length > 0) for (const s of slots) s.remove();
+        }
       }
       const remembered = (b[o + B.flags] & BuildingFlag.Remembered) !== 0 ? "（上次看到的樣子）" : "";
       const locked = (b[o + B.flags] & BuildingFlag.RepairLocked) !== 0 ? "剛被攻擊，暫時不能修理" : "";

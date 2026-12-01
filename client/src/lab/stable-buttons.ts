@@ -1148,6 +1148,37 @@ async function checkArrival(scene: Scene): Promise<void> {
   if (/正過來/.test(count())) layoutBad(scene.name, "arrival", `30 秒後兵還沒走進來（${count()}）`);
   else if (moved.length === 0) layoutSeen(scene.name, "arrival", "兵走進來時，面板的按鈕都沒有動");
   else layoutBad(scene.name, "arrival", `兵走進來時 ${moved.map((m) => `「${m.k}」移了 ${px(m.d)} px`).join("、")}`);
+  // 主城, soldiers in it: training started then, 召回 and the rest where they were (ceo 2026-12-01; the app's run 46544327523,
+  // step 10: the queue's line came and pushed 召回 down 14 px). Every time: the queue emptied first, a villager ordered.
+  if (scene.name === "主城" && !/正過來/.test(count())) {
+    // 自動村民 paused meanwhile (it would fill the queue again), as it was after.
+    const auto = byLabel(/^自動村民/);
+    const autoOn = auto !== undefined && /開/.test(labelOf(auto));
+    if (autoOn) {
+      auto?.click();
+      await settle();
+    }
+    for (let i = 0; i < 8 && document.querySelector('.sel-info .queue-item[aria-label^="取消訓練"]') !== null; i++) {
+      hook().send({ c: "cancel_train", building, index: 0 });
+      await settle();
+    }
+    const beforeTrain = places();
+    hook().send({ c: "train", building, type: 0, n: 1 });
+    const t2 = performance.now();
+    while (document.querySelector('.sel-info .queue-item[aria-label^="取消訓練"]') === null && performance.now() - t2 < 10_000) await frame();
+    await settle();
+    const afterTrain = places();
+    const pushed = [...beforeTrain].filter(([k]) => afterTrain.has(k)).map(([k, a]) => ({ k, d: Math.max(Math.abs((afterTrain.get(k)?.x ?? 0) - a.x), Math.abs((afterTrain.get(k)?.y ?? 0) - a.y)) })).filter((m) => m.d > MOVE_PX);
+    if (document.querySelector('.sel-info .queue-item[aria-label^="取消訓練"]') === null) layoutBad(scene.name, "train-in", "兵在裡面時下令訓練，10 秒後佇列還是空的");
+    else if (pushed.length === 0) layoutSeen(scene.name, "train-in", "兵在裡面時開始訓練，面板的按鈕都沒有動");
+    else layoutBad(scene.name, "train-in", `兵在裡面時開始訓練，${pushed.map((m) => `「${m.k}」移了 ${px(m.d)} px`).join("、")}`);
+    hook().send({ c: "cancel_train", building, index: 0 });
+    await settle();
+    if (autoOn) {
+      byLabel(/^自動村民/)?.click();
+      await settle();
+    }
+  }
   // Out again (全部離開's order): the screen's own steps from where they started.
   hook().send({ c: "leave", building });
   const out = await waitAllOut();
