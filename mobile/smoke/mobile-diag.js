@@ -12,6 +12,8 @@
 // and "saved" is the kept game's tick as this page finds it.
 (() => {
   const LOG = "mobile-diag-log";
+  /** 美術 for the next game (client/src/art/pref.ts's ART_KEY): "off" loads no atlases (units', buildings', ground's). */
+  const ART = "war-game.proto.art";
   const d = {
     errors: 0,
     first: "",
@@ -25,6 +27,8 @@
     native: null,
     /** The kept game's tick (繼續上一局's IndexedDB), null: none. */
     saved: null,
+    /** localStorage's war-game.proto.art, 美術 for the next game (client): null none (3 倍), "off"… */
+    art: null,
     /** What the page before did after it went away. */
     prev: [],
     /** What this page did since it last went away (read again each second). */
@@ -215,6 +219,11 @@
       d.now = ["unreadable"];
     }
     d.native = typeof window.Capacitor?.isNativePlatform === "function" ? window.Capacitor.isNativePlatform() : null;
+    try {
+      d.art = localStorage.getItem(ART);
+    } catch {
+      d.art = "unreadable";
+    }
     put(box, `mobile-diag ${JSON.stringify(d)}`);
   };
   // The web view's screen, measured (client 2026-11-27: the app's numbers for its own tests, not
@@ -342,11 +351,30 @@
       ["mobile-stable-buttons", "./?test=1&mock=1&stable=1", 2],
       ["mobile-stable-fake", "./?test=1&mock=1&stable=fake", 34],
       ...[1, 2, 3, 4].map((k) => [`mobile-stable-buttons-${k}`, `./?test=1&mock=1&stable=1&part=${k}`, 34 + 32 * k]),
+      // 美術 off for the next game, and back to the default (ceo 2026-12-01: the background save
+      // has no use for the art, and on a 7 GB runner it ran short of memory; client: the key is
+      // read when a game starts, and the game and its save are the same either way).
+      // SmokeUITests.testBackgroundTrips turns it off before its game and clears it at its end,
+      // checked by "art" on the diag line.
+      ["mobile-art-off", "#art-off", 194],
+      ["mobile-art-default", "#art-default", 226],
     ].map(([name, href, top]) => {
       const a = document.createElement("a");
       a.id = a.textContent = name;
       a.href = href;
       a.style.cssText = `position:fixed;right:70px;top:${top}px;z-index:2147483647;font:11px/1.6 monospace;color:#fff;background:rgba(0,0,0,.7);padding:4px 8px`;
+      if (name.startsWith("mobile-art-")) {
+        a.addEventListener("click", (e) => {
+          e.preventDefault();
+          try {
+            if (name === "mobile-art-off") localStorage.setItem(ART, "off");
+            else localStorage.removeItem(ART);
+          } catch {
+            // Left as it was: "art" on the diag line says so.
+          }
+          show();
+        });
+      }
       return a;
     });
     const showLink = () => {

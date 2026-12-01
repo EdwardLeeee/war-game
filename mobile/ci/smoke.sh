@@ -375,9 +375,26 @@ ls "${out}/screenshots" "${out}/attachments" 2>/dev/null
 # the app left the front, within 1 s; back paused, and 繼續 going on (a tap that does nothing says
 # whether the page got it); app-away within 10 s of Home. Last, so a stuck run loses nothing
 # before it, beside a watchdog of 300 s (a relaunch waits for 繼續上一局 up to 180 s quietly).
+# Before it, the simulator's widget and background services removed till its next boot (ceo
+# 2026-12-01): each Home shows the Home Screen, which woke them, and on a 7 GB runner the background
+# save went from 0.3 to 4.3 GB in swap and stuck (46555926239). With 美術 off too (the test turns it
+# off for its game): swap at most 0.6–1.5 GB against 2.1–4.4 GB with neither, three pairs, one
+# runner each (46565163916, 46576292958); either alone did not do it. Home, app-away and the save
+# went as before. Only here: the main smoke test and 按鈕不動 run as they were.
+quiet_sim() {
+    local l n=0 tried=0
+    xcrun simctl spawn "${udid}" launchctl list >"${out}/launchctl.txt" 2>&1
+    for l in $(awk 'NR > 1 { print $3 }' "${out}/launchctl.txt" | grep -iE 'chronod|widget|mediaanalysis|itunescloud|siriinference|siriknowledge|routined|searchd|spotlight|healthd|screentime|photoanalysis|suggestd|news|fitness|mobilecal|calaccessd|parsec|knowledgeconstruction|duetexpert|biome|intelligenceplatform|gamecontroller|tipsd|weatherd|appstored|amsaccountsd|assistantd|homed|managedsettings'); do
+        tried=$((tried + 1))
+        if xcrun simctl spawn "${udid}" launchctl remove "${l}" >/dev/null 2>&1; then n=$((n + 1)); else echo "SMOKE could not remove ${l}"; fi
+    done
+    echo "SMOKE the simulator's widget and background services: ${n} of ${tried} removed ($(wc -l <"${out}/launchctl.txt" | tr -d ' ') in launchctl's list); $(mem)" | tee -a "${out}/restarts.txt"
+    [ "${n}" -gt 0 ] || echo "::warning::the simulator's widget and background services were not removed: the background save runs with them"
+}
 code=0
 [ "${short}" = 0 ] && relieve "bg-trips"
 if [ "${short}" = 0 ]; then
+    quiet_sim
     # The result: its "done" line (with the findings' count).
     watchdog bg-trips testBackgroundTrips 300 'SMOKE +[0-9.]+s done( *$|, [0-9]+ finding)' &
     dog=$!
