@@ -9,7 +9,7 @@ import { DISPATCH_SHARES, type DispatchPool, dispatchCount, NODE_RESOURCE, RESOU
 import { autoTrainBuildings, buildable, features, garrisonTypes, hasCrystal, holdsOf, missingFor, outpostSlots } from "../../game/features.ts";
 import { MARKET_RESOURCES, marketOn, marketRules, buyPrice, sellGain, tradeBlock, tradeOne } from "../../game/market.ts";
 import { enterOn } from "../../game/enter.ts";
-import { POST_TYPE } from "../../game/outpost.ts";
+import { outpostModeText, POST_TYPE } from "../../game/outpost.ts";
 import type { PendingOrders } from "../../game/pending.ts";
 import { allIn, orderCounts, orderState, type OrderState } from "../../game/orders.ts";
 import { costText as costLine } from "../../game/govern-wait.ts";
@@ -184,6 +184,8 @@ export function keepLine(view: GameView, town: number, state: number, owner: num
  */
 /** 市場's note on how prices move counts as seen after this long on the screen (or a trade made from its panel). */
 export const MARKET_NOTE_SEEN_MS = 4000;
+/** How far a pressed button's look takes it down (R6-25-01; r6.css .b.is-pressed, theme A: translateY(3px)). */
+const PRESSED_PX = 3;
 
 export const ORDER_TEXT = {
   advance: "攻擊：點地面或小地圖攻擊移動，遇到敵人就打；點敵人集中打它",
@@ -243,6 +245,18 @@ export function formationOf(view: GameView, ids: number[]): boolean | "mixed" | 
 export function orderNowText(counts: Record<OrderState, number>): string {
   const parts = (Object.keys(ORDER_NAME) as OrderState[]).filter((s) => counts[s] > 0).map((s) => `${ORDER_NAME[s]} ${counts[s]}`);
   return `目前：${parts.join("、")}`;
+}
+
+/**
+ * A group's name with its count in a box two digits wide, the button after it not moved as the count changes (ceo
+ * 2026-12-01: the app's 「沒編隊的 1 名」 → 「2 名」 moved 召回 2 px; one digit more, 7). The digits are tabular-nums (r6.css).
+ */
+function groupName(parent: HTMLElement, before: string, n: number, after: string): HTMLElement {
+  const name = el("span", parent, "keep-group-name");
+  name.append(before);
+  el("span", name, "num2", String(n));
+  name.append(after);
+  return name;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, parent: HTMLElement, cls = "", text = ""): HTMLElementTagNameMap[K] {
@@ -422,7 +436,9 @@ export class SelectionInfo {
     // so that it is over no button (b2 2026-11-07: over the row above, a + tapped low scrolled
     // instead): at the end of the pinned row (軍團畫面), else on a foot row of its own while there is
     // more below.
-    this.more = this.formal ? el("div", this.el, "sel-more") : null;
+    // Over the panel, not in what scrolls (r6.css .sel-more: in it, it took room and moved the rows, the user
+    // 2026-11-27): placed at the body's foot by showMore.
+    this.more = this.formal ? el("div", this.frame, "sel-more") : null;
     this.more?.setAttribute("aria-hidden", "true");
     this.foot = this.formal ? document.createElement("div") : null;
     if (this.foot !== null) this.foot.className = "sel-foot";
@@ -479,6 +495,8 @@ export class SelectionInfo {
   private readonly help: HTMLElement | null;
   /** The bar built for (the selection's key and its kinds), and what keeps it up to date. */
   private barKey = "";
+  /** The selection 只選 was tapped from: its kinds stay on the bar, dimmed (R28-01 A). */
+  private onlyFrom: { kinds: number[]; ids: number[] } | null = null;
   private barUpdaters: Updater[] = [];
   private barRow: HTMLElement | null = null;
   private qCell: HTMLButtonElement | null = null;
@@ -533,13 +551,23 @@ export class SelectionInfo {
   private readonly more: HTMLElement | null;
   private readonly foot: HTMLElement | null;
   private readonly down: HTMLButtonElement | null;
+  /** The building whose training queue has shown since it was selected: emptied, its line keeps its height (D-155). */
+  private queueHeld: number | null = null;
 
   /** The fade and the ⌄ while the body has more under its foot, scrolled to its end none (ceo 2026-11-07). */
   private showMore(): void {
     const more = this.more;
     if (more === null) return;
-    const below = this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight > 2;
+    // More below than a pressed button's look reaches past the foot: scrollHeight counts transforms, so a button on the
+    // body's last line, pressed, made a body that just fits 3 px "longer", the ⌄ row came and the panel grew 44 px under
+    // the finger, every button in it moving (#585's run: 市場's 買 100 糧 once its note was read, at 932 × 430).
+    const below = this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight > PRESSED_PX + 1;
     if (more.hidden === below) more.hidden = !below;
+    // Its foot on the body's (the panel holds it; it takes no room, so its coming moves nothing).
+    if (below) {
+      const top = `${this.el.offsetTop + this.el.clientHeight - more.offsetHeight}px`;
+      if (more.style.top !== top) more.style.top = top;
+    }
     if (this.down !== null && this.down.hidden === below) this.down.hidden = !below;
     // The foot row only while its ⌄ shows (it takes no room otherwise).
     if (this.foot !== null && this.foot.hidden === (below && this.down?.parentElement === this.foot)) this.foot.hidden = !(below && this.down?.parentElement === this.foot);
@@ -581,6 +609,8 @@ export class SelectionInfo {
     const key = this.keyFor(view);
     const barMode = this.bar !== null && (key.startsWith("u:") || key.startsWith("g:") || key.startsWith("i:unit:"));
     if (key !== this.key) {
+      // Another selection: a queue line kept for the one before is not kept any more.
+      if (this.queueHeld !== null && !key.startsWith(`b:${this.queueHeld}:`)) this.queueHeld = null;
       this.key = key;
       this.updaters = [];
       this.frame.replaceChildren(this.el);
@@ -622,8 +652,8 @@ export class SelectionInfo {
       }
     }
     if (this.foldButton !== null) this.fold(this.foldButton);
-    // Last in what scrolls (a new build fills the body anew), held at its foot; the ⌄ out of it.
-    if (this.more !== null && this.el.lastChild !== this.more) this.el.appendChild(this.more);
+    // The fade over the panel (a new build may have emptied it: frame.replaceChildren), the ⌄ out of what scrolls.
+    if (this.more !== null && this.more.parentElement !== this.frame) this.frame.appendChild(this.more);
     this.placeDown();
     this.showMore();
   }
@@ -720,12 +750,29 @@ export class SelectionInfo {
     } else if (ids.length > 0) {
       // A cell a kind: a tap keeps only that kind (as the panel's chips did).
       const kinds = [...new Set(ids.map((id) => view.unitType(id)))].sort((a, b) => a - b);
-      for (const kind of kinds) {
+      // After 只選 (R28-01 A, the user 2026-11-28; D-155: the kind tapped moved left as the others went), the kinds of the
+      // selection it was tapped from stay where they were, dimmed; a tap on one keeps only that kind of them. Another
+      // selection (not out of those) forgets them.
+      const from = this.onlyFrom !== null && ids.every((id) => this.onlyFrom?.ids.includes(id)) ? this.onlyFrom : null;
+      if (from === null) this.onlyFrom = null;
+      const alive = (list: number[]) => list.filter((id) => view.unitRow(id) >= 0);
+      for (const kind of from?.kinds ?? kinds) {
         const name = UNIT_NAME[kind] ?? "單位";
-        const chip = cell(row, "bar-chip", `只選${name}`, () => this.host.selectOnly(this.barUnits(view).filter((id) => view.unitType(id) === kind)));
+        const kept = kinds.includes(kind);
+        const ofKind = () => (kept ? this.barUnits(view) : alive(from?.ids ?? [])).filter((id) => view.unitType(id) === kind);
+        const chip = cell(row, "bar-chip", `只選${name}`, () => {
+          if (this.onlyFrom === null) this.onlyFrom = { kinds, ids: this.barUnits(view) };
+          this.host.selectOnly(alive(this.onlyFrom.ids).filter((id) => view.unitType(id) === kind));
+        });
+        chip.classList.toggle("dim", !kept);
         el("span", chip, "", name);
         const cnt = el("span", chip, "cnt");
-        this.barUpdaters.push(() => setCount(cnt, `${this.barUnits(view).filter((id) => view.unitType(id) === kind).length}`));
+        this.barUpdaters.push(() => {
+          const n = ofKind().length;
+          setCount(cnt, `${n}`);
+          // A kind left with none: nothing to keep.
+          if (!kept) chip.toggleAttribute("disabled", n === 0);
+        });
       }
       // The kinds that do not fit (fitBar): how many more; a group's opens 軍團畫面.
       this.extraCell = group !== null ? cell(row, "bar-extra", "打開軍團畫面看全部兵種", () => this.openLegion()) : el("span", row, "bar-cell bar-extra");
@@ -840,6 +887,9 @@ export class SelectionInfo {
     if (this.formal) fold.prepend(icon("fold"));
     this.foldButton = fold;
     this.fold(fold);
+    // 正式介面 (R28-02 A and R28-03 B, the user 2026-11-28): ✕ over 收起 at the foot of the panel's right column (r6.css),
+    // which do not move as what comes and goes makes the panel taller (it grows upwards from its foot).
+    if (this.formal) this.frame.appendChild(fold);
   }
 
   /** Show the panel folded or not, as the game keeps it; the button says what a tap does. */
@@ -1156,6 +1206,12 @@ export class SelectionInfo {
     const queue = own ? el("div", this.el, "sel-queue") : null;
     const queueLength = b0[o0 + B.queueLength];
     const packed = b0[o0 + B.queuePacked];
+    if (queue !== null) {
+      if (queueLength > 0 || [...this.host.pending().trains(id)].length > 0) this.queueHeld = id;
+      // Emptied while it is up (its last 取消 tapped): the line keeps its height, or in a body that scrolls what is under it
+      // moved up 44 px (D-155; #585's run: 主城's 沒編隊的 N 名召回 after 取消訓練 ×10). Selected anew, none.
+      else if (this.queueHeld === id) queue.classList.add("held");
+    }
     // 躲進建築 (round 7, D-061): how many soldiers hide in our main city or arrow tower, and 全部出來;
     // ＋遠程／＋法師 call one more in from here (D-080).
     const holds = own ? holdsOf(view.rules, type) : 0;
@@ -1190,7 +1246,7 @@ export class SelectionInfo {
     // 哨所 (D-080): how many spearmen stand guard, ＋槍兵, 全部離開; then 攻擊／堅守 and what the one on means.
     const outpost = own && type === BuildingType.Outpost && outpostSlots(view.rules) > 0 ? this.outpostRows(id) : null;
     // 市場 (D-101): our finished market's 買／賣 (the key above rebuilds the panel when it is finished).
-    const market = own && type === BuildingType.Market && b0[o0 + B.progress] >= 1000 && marketOn(view.rules) ? this.marketRows(view) : null;
+    const market = own && type === BuildingType.Market && b0[o0 + B.progress] >= 1000 && marketOn(view.rules) ? this.marketRows(view, pressed) : null;
     let headBar: ((f: number) => void) | null = null;
     if (queue !== null) {
       for (let i = 0; i < Math.min(queueLength, 7); i++) {
@@ -1210,7 +1266,7 @@ export class SelectionInfo {
     // 經濟分配 changed while paused (R6-31): the main city says what it will be on 繼續.
     const eco = own && type === BuildingType.MainCity && this.host.paused() ? this.host.pending().eco() : null;
     if (eco !== null) el("p", this.el, "sel-pend", `經濟分配改成 糧 ${eco.food}%・木 ${eco.wood}%・金 ${eco.gold}%${eco.on ? "" : "（自動分配關）"}：按繼續後生效`);
-    const depot = own ? this.depot(id) : null;
+    const depot = own ? this.depot(id, pressed) : null;
     this.updaters.push(() => {
       const o = view.buildingRow(id);
       const b = view.curr?.snap.buildings;
@@ -1236,17 +1292,39 @@ export class SelectionInfo {
         seats(hideSeats, inside.kinds, holds);
         const groups = this.host.buildingSeats(id).groups;
         const key = groups.map((g) => `${g.group}:${g.ids.join(".")}`).join(",");
-        if (hideGroups.dataset.key !== key) {
-          hideGroups.dataset.key = key;
+        // Soldiers on their way and no 召回 yet: its line kept for them, unseen (D-155; #585's run: their coming in made the
+        // row 48 px taller and the panel grew upward, its queue moving under 取消訓練's finger). Comes with 叫…躲進來 (in
+        // the row pinned at the foot, which does not move), not as they arrive.
+        const keep = groups.length === 0 && coming > 0;
+        const groupsKey = `${key}${keep ? "|keep" : ""}`;
+        if (hideGroups.dataset.key !== groupsKey) {
+          hideGroups.dataset.key = groupsKey;
           hideGroups.replaceChildren();
           for (const g of groups) {
             const name = g.group === null ? `沒編隊的 ${g.ids.length} 名` : `編隊 ${g.group + 1} 的 ${g.ids.length} 名`;
-            el("span", hideGroups, "keep-group-name", name);
+            groupName(hideGroups, g.group === null ? "沒編隊的 " : `編隊 ${g.group + 1} 的 `, g.ids.length, " 名");
             button(hideGroups, "召回", "", () => this.host.buildingRecall(id, g.ids), "chip secondary").setAttribute("aria-label", `${name}召回`);
+          }
+          if (keep) {
+            const held = el("span", hideGroups, "keep-group-held");
+            held.setAttribute("aria-hidden", "true");
+            groupName(held, "沒編隊的 ", coming, " 名");
+            const b = button(held, "召回", "", () => {}, "chip secondary");
+            b.disabled = true;
+            b.tabIndex = -1;
           }
         }
         out.disabled = n === 0;
         for (const call of calls) call.disabled = n + coming >= holds;
+        // 主城 (ceo 2026-12-01, R28-05's case met in the app's run 46544327523): soldiers in it or on their way (召回's line
+        // there, or kept for them), the queue's line kept too, five empty places, from the same tap (叫…躲進來): training
+        // then fills it, 召回 under it not pushed down. None in it: none kept (the panel not a line taller for nothing).
+        if (queue !== null && type === BuildingType.MainCity) {
+          const slots = queue.querySelectorAll(":scope > .queue-slot");
+          const want = queue.querySelector(".queue-item") === null && (n > 0 || coming > 0);
+          if (want && slots.length === 0) for (let i = 0; i < 5; i++) el("span", queue, "queue-slot").setAttribute("aria-hidden", "true");
+          if (!want && slots.length > 0) for (const s of slots) s.remove();
+        }
       }
       const remembered = (b[o + B.flags] & BuildingFlag.Remembered) !== 0 ? "（上次看到的樣子）" : "";
       const locked = (b[o + B.flags] & BuildingFlag.RepairLocked) !== 0 ? "剛被攻擊，暫時不能修理" : "";
@@ -1293,7 +1371,13 @@ export class SelectionInfo {
     // 攻擊 in red as 進攻 (D-080); 堅守 as it is everywhere.
     const attack = button(row, "攻擊", "", () => this.host.command({ c: "outpost_mode", building: id, hold: false }), `chip ${ORDER_TONE.advance}${this.formal ? " red" : ""}`);
     const hold = button(row, "堅守", "", () => this.host.command({ c: "outpost_mode", building: id, hold: true }), this.formal ? "chip gold" : "chip");
+    // What the mode on means, as tall as the other mode's words would be (ceo 2026-12-01: 堅守's are a line shorter at
+    // the app's width, so 攻擊／堅守 and the row with them moved 16 px under the finger as the line went): the other's in
+    // the same place, unseen (style.css).
     const note = el("p", this.el, "garrison-count outpost-note");
+    const noteNow = el("span", note, "now");
+    const noteRoom = el("span", note, "room");
+    noteRoom.setAttribute("aria-hidden", "true");
     if (this.formal) this.el.appendChild(whose);
     whose.setAttribute("role", "group");
     whose.setAttribute("aria-label", "駐守的編隊");
@@ -1306,7 +1390,7 @@ export class SelectionInfo {
         whose.hidden = groups.length === 0;
         for (const g of groups) {
           const entry = el("span", whose, "keep-group");
-          el("span", entry, "keep-group-name", `編隊 ${g.group + 1}：${g.n} 名`);
+          groupName(entry, `編隊 ${g.group + 1}：`, g.n, " 名");
           button(entry, "召回", "", () => this.host.outpostOut(id, g.group), "chip secondary").setAttribute("aria-label", `編隊 ${g.group + 1} 的駐守召回`);
         }
       }
@@ -1338,7 +1422,10 @@ export class SelectionInfo {
       hold.classList.toggle("active", s.hold);
       attack.setAttribute("aria-pressed", String(!s.hold));
       hold.setAttribute("aria-pressed", String(s.hold));
-      if (note.textContent !== s.text) note.textContent = s.text;
+      if (noteNow.textContent !== s.text) noteNow.textContent = s.text;
+      const rules = this.host.view()?.rules;
+      const other = rules === undefined ? "" : outpostModeText(rules, !s.hold, s.inside !== null);
+      if (noteRoom.textContent !== other) noteRoom.textContent = other;
     };
   }
 
@@ -1347,9 +1434,14 @@ export class SelectionInfo {
    * lot, at once: ceo 2026-10-24), greyed with why when it cannot; how prices move under them the
    * first time only. Returns the update: the prices move with every trade, so the buttons stay and their lines change.
    */
-  private marketRows(view: GameView): () => void {
+  private marketRows(view: GameView, pressed: HTMLElement[]): () => void {
     const m = marketRules(view.rules);
+    // How prices move, in what scrolls; the 買／賣 under it, pinned at the panel's foot with the rows pressed again and
+    // again (R28-04 A, ceo 2026-11-30, as D-155 and R28-03 B: 收起 beside them, not ✕; the note going, once seen, from a
+    // panel built anew does not move them: under it they dropped two lines).
+    const noteAt = el("div", this.el, "market-note-at");
     const box = el("div", this.el, "market");
+    pressed.push(box);
     box.setAttribute("role", "group");
     box.setAttribute("aria-label", "市場");
     // How prices move: until this device's player has seen it (the user, on the draft: so that the panel stays short),
@@ -1374,7 +1466,7 @@ export class SelectionInfo {
       const sell = button(row, `賣 ${m.lot} ${word}`, " ", trade(false), "secondary market-sell");
       return { r, word, buy, sell };
     });
-    const note = unseen ? el("p", box, "market-note", `每按一下買或賣 ${m.lot}。買了會變貴、賣了會變便宜，之後慢慢回到 ${m.start} 金。`) : null;
+    const note = unseen ? el("p", noteAt, "market-note", `每按一下買或賣 ${m.lot}。買了會變貴、賣了會變便宜，之後慢慢回到 ${m.start} 金。`) : null;
     const sub = (b: HTMLButtonElement, text: string) => {
       const span = b.querySelector(".sub") as HTMLElement;
       if (span.textContent !== text) span.textContent = text;
@@ -1407,10 +1499,14 @@ export class SelectionInfo {
    * line per resource (granary, lumber camp and mine take one each; the main city shows none,
    * D-070). Returns the update.
    */
-  private depot(id: number): (() => void) | null {
+  /** `pressed`: the rows pressed again and again, pinned at the panel's foot (its − + among them). */
+  private depot(id: number, pressed: HTMLElement[]): (() => void) | null {
     const resources = this.host.depotResources(id);
     if (resources.length === 0) return null;
     const box = el("div", this.el, "depot");
+    // − and + pressed again and again: at the foot with the others, under what comes and goes (D-155; the user 2026-11-27
+    // in the app: as 多派 sent one, a line came under them and they moved 44 px up).
+    pressed.push(box);
     const cells = resources.map((r) => {
       const word = DEPOT_WORD[r] ?? "";
       const cell = el("div", box, "depot-cell");
@@ -1566,7 +1662,7 @@ export class SelectionInfo {
         if (this.formal) explain.hidden = groups.length > 0;
         for (const g of groups) {
           const entry = el("span", whose, "keep-group");
-          if (!this.formal || groups.length > 1) el("span", entry, "keep-group-name", g.group === null ? `沒編隊：${g.n} 名` : `編隊 ${g.group + 1}：${g.n} 名`);
+          if (!this.formal || groups.length > 1) groupName(entry, g.group === null ? "沒編隊：" : `編隊 ${g.group + 1}：`, g.n, " 名");
           const back = button(entry, g.group === null ? "解除留守" : "歸隊", "", () => this.host.townOut(id, g.group), "chip secondary");
           back.setAttribute("aria-label", g.group === null ? "沒編隊的留守解除留守" : `編隊 ${g.group + 1} 的留守歸隊`);
         }

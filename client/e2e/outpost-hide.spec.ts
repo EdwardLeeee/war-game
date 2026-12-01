@@ -41,7 +41,7 @@ test("哨所 3×3（D-119、D-121）：躲了幾名／9；＋槍兵走過去躲�
   const panel = page.locator(".sel-info");
   await expect(panel.locator(".sel-head")).toContainText("哨所");
   await expect(panel.locator(".outpost-count")).toHaveText("0/9");
-  await expect(panel.locator(".outpost-note")).toHaveText("攻擊：敵兵進到 8 格內或哨所被打，就出去打；打完或追到 12 格就回來躲");
+  await expect(panel.locator(".outpost-note .now")).toHaveText("攻擊：敵兵進到 8 格內或哨所被打，就出去打；打完或追到 12 格就回來躲");
 
   // ＋槍兵: the nearest walks over and hides in it (not drawn on the ground, Garrisoned).
   await panel.getByRole("button", { name: "叫 1 名槍兵來駐守" }).tap();
@@ -58,7 +58,7 @@ test("哨所 3×3（D-119、D-121）：躲了幾名／9；＋槍兵走過去躲�
 
   await panel.getByRole("button", { name: "堅守", exact: true }).tap();
   await expect.poll(() => lastOrder(page)).toMatchObject({ c: "outpost_mode", building: ours.id, hold: true });
-  await expect(panel.locator(".outpost-note")).toHaveText("堅守：躲在哨所裡，戳貼過來的敵人，被打也不出來", TICKS);
+  await expect(panel.locator(".outpost-note .now")).toHaveText("堅守：躲在哨所裡，戳貼過來的敵人，被打也不出來", TICKS);
 
   await panel.getByRole("button", { name: "全部離開" }).tap();
   await expect.poll(() => lastOrder(page)).toMatchObject({ c: "unpost", building: ours.id });

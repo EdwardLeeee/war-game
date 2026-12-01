@@ -71,6 +71,8 @@ export interface GameHook {
   lastCheck(): unknown;
   /** Post a command as the player (tests of commands the interface has no button for yet). */
   send(cmd: CommandBody): void;
+  /** 叫 1 名…躲進來 for `building` (its nearest soldier of `type`), as the panel's button does (the test page: 按鈕不動). */
+  callToHide(building: number, type: number): void;
   /** Fake world only: deliver an event with the next snapshot. */
   inject(ev: SimEvent): void;
   /** Fake world only: put units (ours or the enemy's) on these cells (one cell each, cycling). */
@@ -321,6 +323,7 @@ export function gameHook(game: Game): GameHook {
     },
     lastCheck: () => game.lastCheck,
     send: (cmd) => game.command(cmd),
+    callToHide: (building, type) => game.callToHide(building, type),
     inject: (ev) => {
       if (game.portForTest instanceof MockPort) game.portForTest.inject(ev);
     },
