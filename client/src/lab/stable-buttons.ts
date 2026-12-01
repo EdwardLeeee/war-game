@@ -100,6 +100,8 @@ interface Results {
   /** Checked only that something one sees changed (not what it should be). */
   changedOnly: { scene: string; label: string }[];
   errors: string[];
+  /** REACTION_EXCEPTIONS met: the button, what its reaction was, and why it is let pass. */
+  excepted: { scene: string; label: string; note: string; why: string }[];
   /** ✕ and 收起 not where the user put them (R28-03 B; checkColumn): each scene's each kind once. */
   layout: { scene: string; note: string }[];
   /** What checkColumn measured right, each scene's each kind once (「伐木場：＋ 旁邊是收起（隔 6 px）」). */
@@ -166,11 +168,21 @@ export interface Known {
   moved: RegExp;
   maxPx: number;
 }
+/**
+ * Reactions this fake world cannot show yet (ceo 2026-12-01, B: #585 closes, a PR after makes them measurable and empties
+ * this): each a named button, its one kind of 「bad」 reaction let pass, with why. Where they are is measured as ever
+ * (a move fails); another button with the same 「bad」, or this one with another, fails. Listed on the line (excepted).
+ */
+export const REACTION_EXCEPTIONS: readonly { scene: string; label: RegExp; note: RegExp; why: string }[] = [
+  { scene: "箭塔", label: /^沒編隊的 [0-9]+ 名召回$/, note: /^召回以後兵沒有走出去/, why: "前面叫兵超過現有的兵，還有等新兵的名額，召回出來的兵像是又被叫回去（推測；下一支用真的模擬查證）" },
+  { scene: "糧倉", label: /^多派 1 名村民採糧$/, note: /按了沒造成變化：附近在採的人數/, why: "派出去的村民去種主城旁的田，算給主城，這座糧倉一直是 0（假世界造不出來）" },
+];
+
 export const KNOWN: readonly Known[] = [
   // R28-01 (只選遠程兵) and R28-02 (✕ and 收起), the user's choices 2026-11-28, fixed in this PR: none left.
 ];
 
-const results: Results = { line: {}, knownSeen: [], notCovered: [], steps: [], pressedList: [], notPressed: [], noReaction: [], changedOnly: [], errors: [], layout: [], layoutSeen: [], neighbours: [], done: false };
+const results: Results = { line: {}, knownSeen: [], notCovered: [], steps: [], pressedList: [], notPressed: [], noReaction: [], changedOnly: [], errors: [], excepted: [], layout: [], layoutSeen: [], neighbours: [], done: false };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
@@ -233,6 +245,8 @@ function setLine(next: Next | null, done = false): void {
     covered: counts.covered,
     // ✕ and 收起 not as the user put them, or not measured where they should have been (R28-03 B, ceo 2026-11-30).
     layout: counts.layout,
+    // The named exceptions met (their reaction let pass, REACTION_EXCEPTIONS): never hidden.
+    excepted: results.excepted.map((e) => `${e.scene}/${norm(e.label)}`),
     ok: counts.movedCount === 0 && counts.miss === 0 && counts.bad === 0 && results.errors.length === 0 && counts.scenesMissed === 0 && counts.covered === 0 && counts.layout === 0,
     done,
   };
@@ -463,7 +477,99 @@ async function waitAllOut(): Promise<string> {
   return allOut() ? "" : `兵沒有走出去（60 秒後：${insideCounts().join("、")}${recallShown() ? "，還有召回" : ""}）`;
 }
 
+/**
+ * The +/− kind, pressed again and again (the user's 「加減法」): one that changes nothing is a failure, not a 「沒驗反應」
+ * (ceo 2026-12-01: ten such were tapped and measured nothing, so a jump they would make could not be seen).
+ */
+const PLUSMINUS = /^(多要|少要) 1 名|^村民目標(多|少)|^(糧|木|金)(多|少)(一點|留)|^(多|少)留守 1 名|^(多|少)派 1 名|^叫 1 名|^訓練|^取消訓練|^(買|賣) /;
+/** `read` till it moves the way `up` says from `from` (up: more, else fewer), at most `ms`: what it read last. */
+async function moved(read: () => number | null, from: number | null, up: boolean, ms: number): Promise<number | null> {
+  const t0 = performance.now();
+  let now = read();
+  while (!(now !== null && from !== null && (up ? now > from : now < from)) && performance.now() - t0 < ms) {
+    await frame();
+    now = read();
+  }
+  return now;
+}
+/** Soldiers taken by the building whose panel is up: in it, on their way and waiting for recruits (等新兵); and its room. */
+function takenNow(): { taken: number; room: number } | null {
+  const t = insideCounts()[0] ?? "";
+  const m = /^([0-9]+)\/([0-9]+)/.exec(t);
+  if (m === null) return null;
+  const coming = Number(/([0-9]+) 名正過來/.exec(t)?.[1] ?? "0");
+  const wait = [...document.querySelectorAll(".sel-info .call-waiting")].map((e) => [...(e.textContent ?? "").matchAll(/([0-9]+)/g)].reduce((n, x) => n + Number(x[1]), 0)).reduce((a, b) => a + b, 0);
+  return { taken: Number(m[1]) + coming + wait, room: Number(m[2]) };
+}
+
 function reactionFor(label: string, el: HTMLElement): Reaction | string {
+  // 叫 1 名…: each tap one more taken (in, on the way, or waiting for a recruit) till it is full.
+  if (/^叫 1 名/.test(label)) {
+    return exact(
+      () => takenNow()?.taken ?? null,
+      async (b, n) => {
+        const t0 = performance.now();
+        let now = takenNow();
+        while (now !== null && b !== null && now.taken <= (b as number) && now.taken < now.room && performance.now() - t0 < 3000) {
+          await frame();
+          now = takenNow();
+        }
+        if (now === null || b === null) return "讀不到駐守幾名";
+        return now.taken > (b as number) || now.taken >= now.room ? "" : `按了沒造成變化：駐守（含正過來、等新兵）按 ${n} 下前後都是 ${now.taken}／${now.room}`;
+      },
+    );
+  }
+  // 多派／少派 1 名村民採X: those gathering by it, more or fewer (those sent walk there first: up to 20 s).
+  let pm = /^(多|少)派 1 名村民採(.)$/.exec(label);
+  if (pm !== null) {
+    const up = pm[1] === "多";
+    const read = () => numberIn(".sel-info .depot-count");
+    return exact(read, async (b) => {
+      const now = await moved(read, b as number | null, up, 20_000);
+      return now !== null && b !== null && (up ? now > (b as number) : now < (b as number)) ? "" : `按了沒造成變化：附近在採的人數 ${String(b)} → ${String(now)}`;
+    });
+  }
+  // 多留守／少留守 1 名: the town's 留守 count.
+  pm = /^(多|少)留守 1 名$/.exec(label);
+  if (pm !== null) {
+    const up = pm[1] === "多";
+    const read = () => numberIn('.sel-info [aria-label="留守幾名"]');
+    return exact(read, async (b) => {
+      const now = await moved(read, b as number | null, up, 5000);
+      return now !== null && b !== null && (up ? now > (b as number) : now < (b as number)) ? "" : `按了沒造成變化：留守 ${String(b)} → ${String(now)}`;
+    });
+  }
+  // 預留: X多留／X少留 N.
+  pm = /^(糧|木|金)(多|少)留 [0-9]+$/.exec(label);
+  if (pm !== null) {
+    const up = pm[2] === "多";
+    const read = () => numberIn(`.dialog:not([hidden]) [aria-label="${pm?.[1]}預留"]`);
+    return exact(read, async (b) => {
+      const now = await moved(read, b as number | null, up, 2000);
+      return now !== null && b !== null && (up ? now > (b as number) : now < (b as number)) ? "" : `按了沒造成變化：${pm?.[1]}預留 ${String(b)} → ${String(now)}`;
+    });
+  }
+  // 召回 (a group out of a building): out before the next step (its line gone), as 全部離開.
+  if (/召回$/.test(label)) {
+    const same = norm(label);
+    const inside = () => Number(/^([0-9]+)\//.exec(insideCounts()[0] ?? "")?.[1] ?? "NaN");
+    return exact(
+      () => inside(),
+      async (b) => {
+        // Out: its line gone, or fewer in it than before (others called earlier may still be coming in meanwhile).
+        const t0 = performance.now();
+        const shown = () => [...document.querySelectorAll<HTMLElement>(".sel-info button")].some((x) => visible(x) && norm(labelOf(x)) === same);
+        // The fewest in it meanwhile: one called earlier (等新兵) may come in as the recalled one goes.
+        let low = inside();
+        const out = () => !shown() || low < (b as number);
+        while (!out() && performance.now() - t0 < 60_000) {
+          await frame();
+          low = Math.min(low, inside());
+        }
+        return out() ? "" : `召回以後兵沒有走出去（60 秒後「${label}」還在，裡面 ${inside()} 名）`;
+      },
+    );
+  }
   // Out, all of them (ceo 2026-12-01), before the next step, however slow the machine: a slow one went on with them still
   // inside, and the next step (訓練村民) met R28-05's case (the queue's line pushing 召回's down: run 46522565678).
   if (label === "全部離開") return exact(() => insideCounts().join(" "), () => waitAllOut());
@@ -754,7 +860,13 @@ function buildingScene(type: number, name: string): Scene {
       let b = g.buildings().find((v) => v.type === type && v.owner === g.me());
       if (b === undefined) {
         const home = g.home() ?? { cx: 20, cy: 70 };
-        const spot = g.buildSpotNear(type, home.cx + 5, home.cy + 5);
+        // 礦場 by a gold mine, 糧倉 by berries (their 多派 sends someone to gather by them only then: 「附近沒有金礦」; a
+        // 糧倉 away from both sent its villager to a field far off, never counted near it: ceo 2026-12-01), the nearest to home.
+        // 糧倉: by our 農田 first (its 多派 sends a villager to an empty field before berries).
+        const farm = type === 4 ? g.buildings().find((v) => v.type === 5 && v.owner === g.me()) : undefined;
+        const kind = type === 3 ? 1 : type === 4 ? 2 : -1;
+        const gold = farm !== undefined ? { cx: farm.cx, cy: farm.cy } : kind < 0 ? undefined : g.nodes().filter((n) => n.kind === kind).sort((a, c) => Math.hypot(a.cx - home.cx, a.cy - home.cy) - Math.hypot(c.cx - home.cx, c.cy - home.cy))[0];
+        const spot = gold !== undefined ? g.buildSpotNear(type, gold.cx, gold.cy) : g.buildSpotNear(type, home.cx + 5, home.cy + 5);
         if (spot === null) {
           why = "找不到地方蓋";
           return false;
@@ -842,9 +954,11 @@ function townScene(name: string, pick: (t: { owner: number }, me: number) => boo
         why = "這個假世界沒有這種城鎮";
         return false;
       }
-      g.centerOn(t.cx, t.cy, 1);
+      // A cell of it no one stands on (soldiers walked in and kept: a tap on them selects them, not the town).
+      const free = [[0, 0], [-2, 0], [0, -2], [-2, -2], [2, -2], [-2, 2], [-3, 0], [0, -3]].map(([dx, dy]) => ({ cx: t.cx + dx, cy: t.cy + dy })).find((c) => !g.units().some((u) => Math.hypot(u.cx - c.cx, u.cy - c.cy) < 1.2)) ?? { cx: t.cx, cy: t.cy };
+      g.centerOn(free.cx, free.cy, 1);
       await sleep(300);
-      const at = g.cellToScreen(t.cx, t.cy);
+      const at = g.cellToScreen(free.cx, free.cy);
       const tap = await tapStep(`setup:${name}`, at.x, at.y, 1, GAP_MS, null);
       if (!(await until(() => document.querySelector(".sel-info:not([hidden]) .sel-head") !== null))) {
         why = tap.timedOut ? `點${name}沒有人點（逾時）` : `點了${name}（${Math.round(at.x)},${Math.round(at.y)}）沒有打開它的面板`;
@@ -1233,6 +1347,26 @@ function checkDigits(scene: string): void {
   }
 }
 
+/** Four of our soldiers walked into our town (2 cells off its middle), at most 40 s; then the town's panel again. */
+async function soldiersIntoTown(scene: Scene): Promise<void> {
+  const g = hook();
+  const town = g.towns().find((t) => t.owner === g.me());
+  if (town === undefined) return;
+  const near = (u: { cx: number; cy: number }) => Math.hypot(u.cx - town.cx, u.cy - town.cy) <= town.radius;
+  const inTown = g.units().filter((u) => u.owner === g.me() && u.type !== 0 && near(u)).length;
+  const ids = g.units().filter((u) => u.owner === g.me() && u.type !== 0 && !near(u)).slice(0, Math.max(0, 4 - inTown)).map((u) => u.id);
+  if (ids.length > 0) {
+    g.send({ c: "move", u: ids, x: town.cx + 2, y: town.cy + 2 });
+    const t0 = performance.now();
+    while (g.units().filter((u) => ids.includes(u.id) && near(u)).length < ids.length && performance.now() - t0 < 40_000) await sleep(200);
+  }
+  if (!scene.holds()) await scene.enter();
+  await settle();
+  // One kept already, so that 少留守 (before 多留守 on the screen) has one to let go.
+  byLabel(/^多留守 1 名$/)?.click();
+  await settle();
+}
+
 /** At the end: what should have been measured and was not (a depot without ＋ beside 收起, 收起 pressed with the folded pair never seen). */
 function checkColumnMeasured(): void {
   for (const scene of entered) {
@@ -1254,6 +1388,15 @@ async function runScene(scene: Scene): Promise<void> {
   }
   entered.add(scene.name);
   if (scene.name === "市場") await checkMarketNote(scene);
+  // 預留: each kind above 0, so that its 少留 has something to take away (ceo 2026-12-01: 糧少留 at 0 changed nothing).
+  if (scene.name === "預留") {
+    for (const kind of ["糧", "木", "金"]) {
+      for (let i = 0; i < 2; i++) byLabel(new RegExp(`^${kind}多留 `))?.click();
+    }
+    await settle();
+  }
+  // 我方城鎮: soldiers walked into it (off its middle, where the town is tapped), so that 多留守 has someone to keep.
+  if (scene.name === "我方城鎮") await soldiersIntoTown(scene);
   // 哨所: 堅守 first, so that 攻擊 and then 堅守 (their order on the screen) both switch it (ceo 2026-12-01: each tap
   // measured as it changes the line under them).
   if (scene.name === "哨所") {
@@ -1287,6 +1430,12 @@ async function runScene(scene: Scene): Promise<void> {
     if (el.disabled) {
       results.notPressed.push({ scene: scene.name, label, reason: "現在不能按（灰的）" });
       continue;
+    }
+    // 少留守 with none kept (解除留守、全部帶走, over it on the screen, came first): one kept again, so that it has one to let go.
+    if (scene.name === "我方城鎮" && /^少留守 1 名$/.test(label) && numberIn('.sel-info [aria-label="留守幾名"]') === 0) {
+      await soldiersIntoTown(scene);
+      const again = buttonsIn(scene).get(key);
+      if (again !== undefined) el = again;
     }
     // A mode already on, tapped: nothing switches, nothing to measure (ceo 2026-12-01: 哨所's 攻擊／堅守 never switched).
     if (scene.name === "哨所" && /^(攻擊|堅守)$/.test(label) && el.getAttribute("aria-pressed") === "true") layoutBad(scene.name, `mode|${label}`, `按「${label}」時本來就是這個模式，量不到切換`);
@@ -1369,11 +1518,18 @@ async function runScene(scene: Scene): Promise<void> {
     if (label === "收起選取資訊") foldPressed = true;
     if (typeof reaction === "string") results.noReaction.push({ scene: scene.name, label, reason: reaction });
     else if (reaction.kind === "changed" && rec.reaction === "ok") results.changedOnly.push({ scene: scene.name, label });
-    else if (reaction.kind === "changed") results.noReaction.push({ scene: scene.name, label, reason: "不知道該有什麼反應，按了也看不到任何變化" });
+    else if (reaction.kind === "changed" && !PLUSMINUS.test(label)) results.noReaction.push({ scene: scene.name, label, reason: "不知道該有什麼反應，按了也看不到任何變化" });
     counts.movedCount += moved.filter((m) => m.judged && m.known === undefined).length;
     counts.pressedPx = Math.max(counts.pressedPx, pressed);
     counts.miss += tap.missed.length + (tap.timedOut ? 1 : 0);
-    if (rec.reaction === "bad" && rec.reactionKind === "changed") rec.reaction = "unknown";
+    if (rec.reaction === "bad" && rec.reactionKind === "changed" && !PLUSMINUS.test(label)) rec.reaction = "unknown";
+    if (rec.reaction === "bad" && rec.reactionKind === "changed") rec.reactionNote = `加減類按了沒造成變化（${rec.reactionNote}）`;
+    // A named exception (REACTION_EXCEPTIONS): its reaction only, listed; its place was measured above as every other's.
+    const excused = rec.reaction === "bad" ? REACTION_EXCEPTIONS.find((e) => e.scene === scene.name && e.label.test(label) && e.note.test(rec.reactionNote)) : undefined;
+    if (excused !== undefined) {
+      rec.reaction = "unknown";
+      results.excepted.push({ scene: scene.name, label, note: rec.reactionNote, why: excused.why });
+    }
     if (rec.reaction === "bad") counts.bad++;
     setLine(null);
     writeLines(rec);

@@ -895,6 +895,15 @@
   gap: 5px;
 }
 
+/* 城鎮: whose they are on a line of their own, over the pinned 留守 − N + (R28-07). */
+:root[data-ui="r6"] .sel-info .town-keep {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+}
+
 :root[data-ui="r6"] .sel-info .keep-group {
   gap: 5px;
 }

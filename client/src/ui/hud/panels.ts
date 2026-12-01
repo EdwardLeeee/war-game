@@ -1244,7 +1244,7 @@ export class SelectionInfo {
       });
     }
     // 哨所 (D-080): how many spearmen stand guard, ＋槍兵, 全部離開; then 攻擊／堅守 and what the one on means.
-    const outpost = own && type === BuildingType.Outpost && outpostSlots(view.rules) > 0 ? this.outpostRows(id) : null;
+    const outpost = own && type === BuildingType.Outpost && outpostSlots(view.rules) > 0 ? this.outpostRows(id, pressed) : null;
     // 市場 (D-101): our finished market's 買／賣 (the key above rebuilds the panel when it is finished).
     const market = own && type === BuildingType.Market && b0[o0 + B.progress] >= 1000 && marketOn(view.rules) ? this.marketRows(view, pressed) : null;
     let headBar: ((f: number) => void) | null = null;
@@ -1354,7 +1354,7 @@ export class SelectionInfo {
   }
 
   /** 哨所 (D-080): the rows of our outpost's panel. Returns the update. */
-  private outpostRows(id: number): () => void {
+  private outpostRows(id: number, pressed: HTMLElement[]): () => void {
     // R13-01 B 7b: the squares (3 × 3, those hiding in it), how many of how many and whose; then
     // ＋槍兵, 全部離開, 攻擊／堅守; what the one on means under them.
     const top = el("div", this.el, "sel-garrison seat-row");
@@ -1364,7 +1364,10 @@ export class SelectionInfo {
     const out = this.formal ? el("span", top, "outpost-out") : null;
     // Whose they are (ceo 2026-10-26): 「編隊 1：2 名［召回］」; those in no group leave with 全部離開.
     const whose = this.formal ? el("div", this.el, "keep-groups outpost-groups") : el("span", top, "keep-groups");
+    // ＋槍兵, 全部離開, 攻擊／堅守 pinned at the panel's foot (R28-06 B, the user 2026-12-01: whose they are came as ＋槍兵
+    // was tapped and moved the row up 46–48 px under the finger), beside 收起; what the mode means and whose over it.
     const row = el("div", this.el, "sel-garrison");
+    pressed.push(row);
     const call = button(row, `＋${UNIT_NAME[POST_TYPE] ?? "槍兵"}`, "", () => this.host.callToHide(id, POST_TYPE), "chip secondary");
     call.setAttribute("aria-label", "叫 1 名槍兵來駐守");
     const off = button(row, "全部離開", "", () => this.host.command({ c: "unpost", building: id }), "chip secondary");
@@ -1647,7 +1650,9 @@ export class SelectionInfo {
       // Whose they are (the user 2026-10-26): 「編隊 1：5 名［歸隊］」, 「沒編隊：2 名［解除留守］」 (back to
       // 全軍), each leaving the town the least it needs; 全部帶走 takes everyone. 正式介面 (R14-06): on the
       // 留守 line, the group's name only when there are several, and no line on what 留守 means then.
-      const whose = this.formal ? el("span", row, "keep-groups") : el("div", this.el, "sel-chips keep-groups");
+      // 解除留守／歸隊／全部帶走 on a line of their own over the pinned 留守 − N + (R28-07, ceo 2026-12-01: in its row,
+      // their coming made it a line taller and moved − N + up 29 px under the finger).
+      const whose = this.formal ? el("div", this.el, "keep-groups town-keep") : el("div", this.el, "sel-chips keep-groups");
       whose.setAttribute("role", "group");
       whose.setAttribute("aria-label", "留守的編隊");
       this.updaters.push(() => {
@@ -1668,6 +1673,9 @@ export class SelectionInfo {
         }
         if (groups.length > 0) button(whose, "全部帶走", "", () => this.host.townOut(id, "all"), "chip secondary");
       });
+      // 正式介面: 留守 − N + pinned at the panel's foot (R28-07, as R28-02, R28-04, R28-06: the rows pressed again and again;
+      // beside 收起, R28-03 B), the squares and whose they are over it.
+      if (this.formal) el("div", this.frame, "sel-pinned").appendChild(row);
     }
     this.updaters.push(() => {
       const o = view.townRow(id);

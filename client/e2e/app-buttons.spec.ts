@@ -8,7 +8,7 @@
 // listed (attached, and in the log).
 import { writeFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
-import { KNOWN } from "../src/lab/stable-buttons.ts";
+import { KNOWN, REACTION_EXCEPTIONS } from "../src/lab/stable-buttons.ts";
 
 const SAFE = { top: 0, right: 59, bottom: 20, left: 59 };
 
@@ -20,6 +20,10 @@ type Line = { step: number; next: { seq: number; id: string; x: number; y: numbe
 
 test("已知清單是空的（R28 的兩項已照使用者 2026-11-28 選的修好；ceo：不拿來放行別的）", () => {
   expect(KNOWN.map((k) => `${k.r28} ${k.item}`)).toEqual([]);
+});
+
+test("例外清單只有這兩顆，而且只放過反應（ceo 2026-12-01：#585 先收，下一支清空）", () => {
+  expect(REACTION_EXCEPTIONS.map((e) => `${e.scene} ${e.label.source}`)).toEqual(["箭塔 ^沒編隊的 [0-9]+ 名召回$", "糧倉 ^多派 1 名村民採糧$"]);
 });
 
 const PARTS = 4;
@@ -70,6 +74,9 @@ for (let k = 1; k <= PARTS; k++) {
     console.log(`STABLE ${k}/${PARTS} 只驗了有變化 ${r.changedOnly.length}：${r.changedOnly.map((p) => `${p.scene}/${p.label}`).join("、")}`);
     console.log(`STABLE ${k}/${PARTS} ✕ 和收起量到 ${r.layoutSeen.length}：${r.layoutSeen.join("、")}`);
     console.log(`STABLE ${k}/${PARTS} 在 ✕、收起、展開旁邊的按鈕（只列出）${r.neighbours.length}：${r.neighbours.join("、")}`);
+    console.log(`STABLE ${k}/${PARTS} 例外（只放過反應，ceo 2026-12-01）${r.excepted.length}：${r.excepted.map((e) => `${e.scene}/${e.label}（${e.note}；${e.why}）`).join("、")}`);
+    // Each excepted one is a named REACTION_EXCEPTIONS entry (no other passes).
+    expect(r.excepted.filter((e) => !REACTION_EXCEPTIONS.some((x) => x.scene === e.scene && x.label.test(e.label) && x.note.test(e.note))), "excepted only as named").toEqual([]);
     if (k === 1) console.log(`STABLE 沒涵蓋的面板 ${r.notCovered.length}：${r.notCovered.map((p) => `${p.panel}（${p.reason}）`).join("、")}`);
     for (const s of r.steps) {
       const judged = s.moved.filter((m) => m.judged && m.known === undefined);
