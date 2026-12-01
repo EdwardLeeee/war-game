@@ -310,6 +310,9 @@ final class SmokeUITests: XCTestCase {
             }
             if s.done {
                 readDetail("at the end", label)
+                // mobile-diag's line too: its "gpu-lost <ms>" says when WebGL was lost (smoke.sh
+                // looks up the runner's memory then; ceo 2026-12-01).
+                _ = diagLine("STABLE end")
                 log("STABLE \(label)")
                 shot("stable-done")
                 if !s.ok { XCTFail("按鈕不動: \(label)") }
