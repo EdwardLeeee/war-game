@@ -15,6 +15,13 @@ dd="${RUNNER_TEMP:-/tmp}/dd-smoke"
 result="${RUNNER_TEMP:-/tmp}/smoke.xcresult"
 rm -rf "${result}"
 
+# SPIKE (mobile/mem-spike, never merged; ceo 2026-12-01): only a 7 GB runner is measured.
+ram=$(($(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1048576))
+if [ "${ram}" -gt 8000 ]; then
+    echo "::warning::SPIKE: a ${ram} MB runner, not 7 GB: nothing measured; dispatch again"
+    exit 0
+fi
+
 # The newest iOS runtime; the user's iPhone 14 Pro Max when the runtime has it, else the newest Pro Max.
 read -r runtime device <<EOF
 $(xcrun simctl list -j | python3 -c '
@@ -31,10 +38,14 @@ udid="$(xcrun simctl create war-game-smoke "${device}" "${runtime}")"
 echo "simulator ${udid}: ${device} on ${runtime}" | tee "${out}/device.txt"
 # The runner's swap in use and free percentage every 10 s ("<epoch s> <swap> <free>") into
 # memory.txt, for the tests' warnings about a slow Home press (ceo 2026-12-01).
+# SPIKE: and each time the 12 processes with the most memory (top's MEM, its footprint: what is
+# swapped out or compressed counts, RSS does not) into the job's log and memtop.txt.
 while :; do
-    echo "$(date +%s) $(sysctl -n vm.swapusage 2>/dev/null | sed -nE 's/.*used = ([0-9.]+M).*/\1/p') $(memory_pressure 2>/dev/null | sed -n 's/^System-wide memory free percentage: //p')"
+    line="$(date +%s) $(sysctl -n vm.swapusage 2>/dev/null | sed -nE 's/.*used = ([0-9.]+M).*/\1/p') $(memory_pressure 2>/dev/null | sed -n 's/^System-wide memory free percentage: //p')"
+    echo "${line}"
+    echo "MEMTOP ${line} | $(top -l 1 -o mem -n 12 -stats command,mem,cmprs 2>/dev/null | awk 'f { gsub(/  +/, " "); printf "%s; ", $0 } /^COMMAND/ { f = 1 }')" | tee -a "${out}/memtop.txt" >&2
     sleep 10
-done >"${out}/memory.txt" 2>/dev/null &
+done >"${out}/memory.txt" &
 sampler=$!
 cleanup() {
     kill "${sampler}" >/dev/null 2>&1
@@ -67,13 +78,15 @@ mem() {
 echo "SMOKE memory before the tests: $(mem)"
 
 start=$SECONDS
-xcodebuild test -project "${project}" -scheme AppSmoke -configuration Debug \
-    -destination "id=${udid}" -derivedDataPath "${dd}" -resultBundlePath "${result}" \
-    -parallel-testing-enabled NO -skip-testing:AppUITests/SmokeUITests/testViewFacts \
-    -skip-testing:AppUITests/SmokeUITests/testViewFactsSafari -skip-testing:AppUITests/SmokeUITests/testStableButtons \
-    -skip-testing:AppUITests/SmokeUITests/testBackgroundTrips >"${out}/xcodebuild.log" 2>&1
+# SPIKE: built only, no main smoke test (every measurement starts from a restart anyway).
+xcodebuild build-for-testing -project "${project}" -scheme AppSmoke -configuration Debug \
+    -destination "id=${udid}" -derivedDataPath "${dd}" >"${out}/xcodebuild.log" 2>&1
 status=$?
-echo "xcodebuild test: exit ${status} after $((SECONDS - start)) s (build and test)"
+echo "xcodebuild build-for-testing: exit ${status} after $((SECONDS - start)) s"
+if [ "${status}" -ne 0 ]; then
+    tail -n 60 "${out}/xcodebuild.log"
+    exit 1
+fi
 grep -E '^SMOKE |error:|Test Case .*(passed|failed)|XCTAssert|\*\* TEST' "${out}/xcodebuild.log" | tail -n 80
 grep -o 'SMOKE .*' "${out}/xcodebuild.log" >"${out}/smoke.txt" || true
 # The tests' "WARNING:" lines (a tap that never reached the page or never became a click, then one
@@ -278,6 +291,66 @@ stable_run() {
     return "${code}"
 }
 minutes() { awk -v s=$((SECONDS - $1)) 'BEGIN { printf "%.1f", s / 60 }'; }
+
+# SPIKE (mobile/mem-spike, never merged; ceo 2026-12-01): what a 7 GB runner's memory does, on
+# one runner, with and without (d) less of our own (按鈕不動 part 1 with &gcache=0; the background
+# save with 美術 off) and (b) the simulator's widgets and background services removed. Each after
+# a restart of the simulator (no gate); the background save at 4 trips and 1 kill; the plain one
+# last, as it is the one that may sink the job. The numbers: memory.txt and the MEMTOP lines.
+spike_restart() {
+    restart_sim "$1"
+    short=0
+}
+peak() { # peak <from epoch s>: the most swap and the least free in memory.txt since then
+    awk -v t="$1" '$1 >= t { s = $2; sub(/M/, "", s); if (s + 0 > m) m = s + 0; f = $3; sub(/%/, "", f); if (n == "" || f + 0 < n) n = f + 0 } END { printf "swap max %.0f MB, free min %s%%", m, n }' "${out}/memory.txt"
+}
+quiet_sim() { # (b): the simulator's widget and background services removed till its next boot
+    local l n=0 tried=0
+    xcrun simctl spawn "${udid}" launchctl list >"${out}/launchctl.txt" 2>&1
+    echo "SPIKE launchctl list: $(wc -l <"${out}/launchctl.txt") lines; $(head -n 2 "${out}/launchctl.txt" | tr '\n' ' ')"
+    for l in $(awk 'NR > 1 { print $3 }' "${out}/launchctl.txt" | grep -iE 'chronod|widget|mediaanalysis|itunescloud|siriinference|siriknowledge|routined|searchd|spotlight|healthd|screentime|photoanalysis|suggestd|news|fitness|mobilecal|calaccessd|parsec|knowledgeconstruction|duetexpert|biome|intelligenceplatform|gamecontroller|tipsd|weatherd|appstored|amsaccountsd|assistantd|homed|managedsettings'); do
+        tried=$((tried + 1))
+        if xcrun simctl spawn "${udid}" launchctl remove "${l}" >/dev/null 2>&1; then
+            n=$((n + 1))
+            echo "SPIKE removed ${l}"
+        else
+            echo "SPIKE could not remove ${l}"
+        fi
+    done
+    echo "SPIKE (b): ${n} of ${tried} services removed"
+}
+spike_part() { # spike_part <label> <link>
+    local t t0 code=0
+    spike_restart "$1"
+    t=$SECONDS
+    t0=$(date +%s)
+    stable_run "$1" "$2" 1 1 || code=$?
+    echo "SPIKE $1: exit ${code} in $(minutes "${t}") min; $(peak "${t0}"); $(grep -o 'STABLE stable-buttons {.*' "${out}/$1.txt" | tail -n 1 | cut -c1-160)" | tee -a "${out}/spike.txt"
+}
+spike_bg() { # spike_bg <label> <美術: off|default> <(b): 1|0>
+    local t t0 code=0 dog
+    spike_restart "$1"
+    [ "$3" = 1 ] && quiet_sim
+    t=$SECONDS
+    t0=$(date +%s)
+    watchdog "$1" testBackgroundTrips 300 'SMOKE +[0-9.]+s done( *$|, [0-9]+ finding)' &
+    dog=$!
+    run "$1" testBackgroundTrips TEST_RUNNER_BG_TRIPS=4 TEST_RUNNER_BG_KILLS=1 TEST_RUNNER_BG_ART="$2" || code=$?
+    kill "${dog}" >/dev/null 2>&1 || true
+    wait "${dog}" 2>/dev/null || true
+    xcrun simctl terminate "${udid}" com.edwardleeee.wargame >/dev/null 2>&1 || true
+    echo "SPIKE $1: exit ${code} in $(minutes "${t}") min; $(peak "${t0}"); $(grep -E 'SPIKE art|done' "${out}/$1.txt" | tr '\n' ' ' | cut -c1-200)" | tee -a "${out}/spike.txt"
+}
+spike_part stable-gc0 mobile-stable-buttons-1-gc0
+spike_part stable-gc1 mobile-stable-buttons-1
+spike_bg bg-bd off 1
+spike_bg bg-d off 0
+spike_bg bg-b default 1
+spike_bg bg-base default 0
+echo "SPIKE summary:"
+cat "${out}/spike.txt"
+[ -n "${GITHUB_STEP_SUMMARY:-}" ] && { echo '```'; cat "${out}/spike.txt"; echo '```'; } >>"${GITHUB_STEP_SUMMARY}"
+exit 0
 
 # First the tapping side alone, on mobile-diag.js's stand-in (stable=fake): it must always pass.
 code=0

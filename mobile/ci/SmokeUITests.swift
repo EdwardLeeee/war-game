@@ -520,6 +520,21 @@ final class SmokeUITests: XCTestCase {
         log("launched")
         let start = app.buttons["開始"].firstMatch
         if !start.waitForExistence(timeout: 180) { throw stop("開始 never appeared") }
+        // SPIKE (mobile/mem-spike, never merged): fewer trips and kills, and 美術 off or default
+        // for this game (mobile-diag.js's links), from smoke.sh's BG_TRIPS, BG_KILLS, BG_ART.
+        let env = ProcessInfo.processInfo.environment
+        let trips = Int(env["BG_TRIPS"] ?? "") ?? 12
+        let killWaits = Array([3, 3, 3, 1].suffix(Int(env["BG_KILLS"] ?? "") ?? 4))
+        if let art = env["BG_ART"], !art.isEmpty {
+            let link = app.links["mobile-art-\(art)"].firstMatch
+            if link.waitForExistence(timeout: 30) {
+                link.tap()
+                sleep(1)
+                log("SPIKE art \(art): link tapped, \(link.exists ? "still there (not set)" : "gone (set)")")
+            } else {
+                log("SPIKE art \(art): no link")
+            }
+        }
         start.tap()
         log("tapped 開始")
         let ok = app.buttons["知道了"].firstMatch
@@ -528,7 +543,7 @@ final class SmokeUITests: XCTestCase {
         if early < 70 { throw stop("the game time never passed 1:10 (last seen \(early) s)") }
 
         var delays: [Int64] = []
-        for i in 1 ... 12 {
+        for i in 1 ... trips {
             let g = gameSeconds() ?? -1
             let (press, pressed) = pressHome("TRIP \(i)")
             log("TRIP \(i) Home, game \(g) s read before, press \(press), returned +\(pressed - press) ms")
@@ -548,7 +563,7 @@ final class SmokeUITests: XCTestCase {
             sleep(3)
         }
 
-        for (k, wait) in [3, 3, 3, 1].enumerated() {
+        for (k, wait) in killWaits.enumerated() {
             let g = gameSeconds() ?? -1
             let (press, pressed) = pressHome("KILL \(k + 1)")
             log("KILL \(k + 1) Home, game \(g) s read before, press \(press), returned +\(pressed - press) ms")
