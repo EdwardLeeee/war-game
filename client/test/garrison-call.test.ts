@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CALL_REACH, type Callable, callFullText, callNoneText, pickToHide } from "../src/game/garrison.ts";
+import { CALL_REACH, type Callable, callFullText, callNoneText, pickToHide, stopComing } from "../src/game/garrison.ts";
 import { UnitType } from "../src/sim.ts";
 
 const R = UnitType.Ranged;
@@ -33,4 +33,14 @@ test("不挑：別的兵種、已經躲在別棟建築（或正走過去）、�
 test("提示：滿了、叫不到", () => {
   assert.equal(callFullText("箭樓", 3), "箭樓滿了（最多 3 名）");
   assert.equal(callNoneText("遠程兵"), "30 格內沒有可以叫來的遠程兵");
+});
+
+test("全部離開／召回連路上的兵一起取消（使用者 2026-12-01 選 A）：兵 stop、停在原地；村民（現在不會躲）改成 release 回去工作，不用 stop", () => {
+  assert.deepEqual(stopComing([]), []);
+  assert.deepEqual(stopComing([{ id: 4, type: R }, { id: 7, type: M }]), [{ c: "stop", u: [4, 7] }]);
+  assert.deepEqual(stopComing([{ id: 4, type: R }, { id: 9, type: UnitType.Farmer }]), [
+    { c: "stop", u: [4] },
+    { c: "release", u: [9] },
+  ]);
+  assert.deepEqual(stopComing([{ id: 9, type: UnitType.Farmer }]), [{ c: "release", u: [9] }]);
 });

@@ -584,14 +584,6 @@
   opacity: 0.6;
 }
 
-:root[data-ui="r6"] .sel-info .keep-group-held {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  visibility: hidden;
-  pointer-events: none;
-}
-
 /* The training queue emptied while its panel is up (panels.ts queueHeld): its line kept, what is under it not moving. */
 :root[data-ui="r6"] .sel-info .sel-queue.held {
   min-height: 44px;

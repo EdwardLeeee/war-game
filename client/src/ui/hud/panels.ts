@@ -123,9 +123,12 @@ export interface PanelHost {
   /** The places it keeps for new soldiers (D-138 B): 「等新兵：遠程 1」, or "". */
   callWaiting(building: number): string;
   /** 進駐's squares (R13-01 B 7a, 7b): who is inside a building of ours by kind, on their way, by group. */
-  buildingSeats(building: number): { kinds: number[]; coming: number; out: number; groups: { group: number | null; ids: number[] }[] };
+  buildingSeats(building: number): { kinds: number[]; coming: number; out: number; groups: { group: number | null; ids: number[]; coming: number[] }[] };
   /** 召回 on a building's panel: these come out and walk back to their group. */
-  buildingRecall(building: number, ids: readonly number[]): void;
+  /** 召回: that group's (null: in no group) there and on their way in. */
+  buildingRecall(building: number, group: number | null): void;
+  /** 全部離開: those inside, those on their way in, the places kept. */
+  buildingLeaveAll(building: number): void;
   /** A town of ours (7c): its 留守 on the walls and inside, by kind. */
   townSeats(town: number): { wall: number[]; inside: number[] };
   /** 牆上換邊 (R14-07): our town's lines, at most two (game.ts wallShiftLines). */
@@ -1233,7 +1236,7 @@ export class SelectionInfo {
         call.setAttribute("aria-label", `叫 1 名${UNIT_NAME[t] ?? ""}躲進來`);
         calls.push(call);
       }
-      out = button(row, "全部離開", "", () => this.host.command({ c: "leave", building: id }), "chip secondary");
+      out = button(row, "全部離開", "", () => this.host.buildingLeaveAll(id), "chip secondary");
       // D-138 B: the places kept for new soldiers, under the buttons, in the panel's small words.
       // Over ＋遠程／＋法師 (their row is moved last, at the end): it comes and goes without moving them.
       const waiting = el("div", this.el, "sel-garrison call-waiting small empty");
@@ -1290,31 +1293,23 @@ export class SelectionInfo {
         if (hidden.textContent !== line) hidden.textContent = line;
         hidden.setAttribute("aria-label", `躲了 ${n} 名士兵（最多 ${holds} 名）`);
         seats(hideSeats, inside.kinds, holds);
+        // Each group's there and on their way in (the user 2026-12-01: 召回 stops those too): its 召回 line comes with
+        // 叫…躲進來 or 進駐 (in the row pinned at the foot, which does not move), not as they arrive, and its number stays
+        // as they do (D-155; #585's run: their coming in made the row 48 px taller and moved the queue under a finger).
         const groups = this.host.buildingSeats(id).groups;
-        const key = groups.map((g) => `${g.group}:${g.ids.join(".")}`).join(",");
-        // Soldiers on their way and no 召回 yet: its line kept for them, unseen (D-155; #585's run: their coming in made the
-        // row 48 px taller and the panel grew upward, its queue moving under 取消訓練's finger). Comes with 叫…躲進來 (in
-        // the row pinned at the foot, which does not move), not as they arrive.
-        const keep = groups.length === 0 && coming > 0;
-        const groupsKey = `${key}${keep ? "|keep" : ""}`;
-        if (hideGroups.dataset.key !== groupsKey) {
-          hideGroups.dataset.key = groupsKey;
+        const key = groups.map((g) => `${g.group}:${g.ids.length + g.coming.length}`).join(",");
+        if (hideGroups.dataset.key !== key) {
+          hideGroups.dataset.key = key;
           hideGroups.replaceChildren();
           for (const g of groups) {
-            const name = g.group === null ? `沒編隊的 ${g.ids.length} 名` : `編隊 ${g.group + 1} 的 ${g.ids.length} 名`;
-            groupName(hideGroups, g.group === null ? "沒編隊的 " : `編隊 ${g.group + 1} 的 `, g.ids.length, " 名");
-            button(hideGroups, "召回", "", () => this.host.buildingRecall(id, g.ids), "chip secondary").setAttribute("aria-label", `${name}召回`);
-          }
-          if (keep) {
-            const held = el("span", hideGroups, "keep-group-held");
-            held.setAttribute("aria-hidden", "true");
-            groupName(held, "沒編隊的 ", coming, " 名");
-            const b = button(held, "召回", "", () => {}, "chip secondary");
-            b.disabled = true;
-            b.tabIndex = -1;
+            const n = g.ids.length + g.coming.length;
+            const name = g.group === null ? `沒編隊的 ${n} 名` : `編隊 ${g.group + 1} 的 ${n} 名`;
+            groupName(hideGroups, g.group === null ? "沒編隊的 " : `編隊 ${g.group + 1} 的 `, n, " 名");
+            button(hideGroups, "召回", "", () => this.host.buildingRecall(id, g.group), "chip secondary").setAttribute("aria-label", `${name}召回`);
           }
         }
-        out.disabled = n === 0;
+        // 全部離開 (the user 2026-12-01, A): with any inside, on their way in, or places kept for new soldiers.
+        out.disabled = n === 0 && coming === 0 && this.host.callWaiting(id) === "";
         for (const call of calls) call.disabled = n + coming >= holds;
         // 主城 (ceo 2026-12-01, R28-05's case met in the app's run 46544327523): soldiers in it or on their way (召回's line
         // there, or kept for them), the queue's line kept too, five empty places, from the same tap (叫…躲進來): training
