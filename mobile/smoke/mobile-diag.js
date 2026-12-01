@@ -494,6 +494,8 @@
       ["mobile-art-default", "#art-default", 226],
       // The gestures' stand-in (fakeGestures above), checked by smoke.sh like stable=fake.
       ["mobile-stable-gestures", "./?test=1&mock=1&stable=gestures", 258],
+      // Parts 5 to 8, for a page cut finer (ceo 2026-12-01: smoke.sh runs as many as the page says).
+      ...[5, 6, 7, 8].map((k) => [`mobile-stable-buttons-${k}`, `./?test=1&mock=1&stable=1&part=${k}`, 290 + 32 * (k - 5)]),
     ].map(([name, href, top]) => {
       const a = document.createElement("a");
       a.id = a.textContent = name;
