@@ -29,7 +29,18 @@ print(rt["identifier"], pick[-1]["identifier"])')
 EOF
 udid="$(xcrun simctl create war-game-smoke "${device}" "${runtime}")"
 echo "simulator ${udid}: ${device} on ${runtime}" | tee "${out}/device.txt"
-cleanup() { xcrun simctl shutdown "${udid}" >/dev/null 2>&1; xcrun simctl delete "${udid}" >/dev/null 2>&1; }
+# The runner's swap in use and free percentage every 10 s ("<epoch s> <swap> <free>") into
+# memory.txt, for the tests' warnings about a slow Home press (ceo 2026-12-01).
+while :; do
+    echo "$(date +%s) $(sysctl -n vm.swapusage 2>/dev/null | sed -nE 's/.*used = ([0-9.]+M).*/\1/p') $(memory_pressure 2>/dev/null | sed -n 's/^System-wide memory free percentage: //p')"
+    sleep 10
+done >"${out}/memory.txt" 2>/dev/null &
+sampler=$!
+cleanup() {
+    kill "${sampler}" >/dev/null 2>&1
+    xcrun simctl shutdown "${udid}" >/dev/null 2>&1
+    xcrun simctl delete "${udid}" >/dev/null 2>&1
+}
 trap cleanup EXIT
 xcrun simctl boot "${udid}"
 xcrun simctl bootstatus "${udid}" -b >/dev/null
@@ -60,11 +71,33 @@ xcodebuild test -project "${project}" -scheme AppSmoke -configuration Debug \
     -destination "id=${udid}" -derivedDataPath "${dd}" -resultBundlePath "${result}" \
     -parallel-testing-enabled NO -skip-testing:AppUITests/SmokeUITests/testViewFacts \
     -skip-testing:AppUITests/SmokeUITests/testViewFactsSafari -skip-testing:AppUITests/SmokeUITests/testStableButtons \
-    >"${out}/xcodebuild.log" 2>&1
+    -skip-testing:AppUITests/SmokeUITests/testBackgroundTrips >"${out}/xcodebuild.log" 2>&1
 status=$?
 echo "xcodebuild test: exit ${status} after $((SECONDS - start)) s (build and test)"
 grep -E '^SMOKE |error:|Test Case .*(passed|failed)|XCTAssert|\*\* TEST' "${out}/xcodebuild.log" | tail -n 80
 grep -o 'SMOKE .*' "${out}/xcodebuild.log" >"${out}/smoke.txt" || true
+# The tests' "WARNING:" lines (a tap that never reached the page or never became a click, then one
+# that went on; a Home press over 5 s: ceo 2026-12-01) as the run's warnings, into warnings.txt too;
+# they do not fail it. A line with "(at <ms>)" gets the runner's memory then (memory.txt), and so do
+# the "FINDING:" lines that carry it (two taps neither a click), as ::error notes. warn <file>
+warn() {
+    grep -oE '(WARNING|FINDING): .*' "$1" 2>/dev/null | while IFS= read -r w; do
+        at=$(printf '%s' "${w}" | sed -nE 's/.*\(at ([0-9]{13})\).*/\1/p')
+        case "${w}" in FINDING:*) [ -n "${at}" ] || continue ;; esac
+        if [ -n "${at}" ]; then
+            m=$(awk -v t=$((at / 1000 + 10)) '$1 <= t { last = "swap used " $2 ", free " $3 } END { print last }' "${out}/memory.txt" 2>/dev/null)
+            w="${w}; the runner then: ${m:-no reading}"
+        fi
+        case "${w}" in
+        FINDING:*) echo "::error::${w}" ;;
+        *)
+            echo "::warning::${w}"
+            echo "${w}" >>"${out}/warnings.txt"
+            ;;
+        esac
+    done
+}
+warn "${out}/smoke.txt"
 
 # The attachments: the test's screenshots (PNG, named by their step) into screenshots/, XCTest's
 # own (debug descriptions, UI snapshots) into attachments/; no screen recording (artifacts hold
@@ -143,15 +176,15 @@ PY
 # after step 117, stuck inside an XCUITest call, so the test's own 60 s rule never ran): the page's
 # CPU into the log every minute; no new SMOKE line for 120 s: a screenshot, the CPU, then the test
 # is stopped, and so fails. Its lines go to the job's log and to <label>-watchdog.txt.
-watchdog() { # watchdog <label> <test>
-    local log="${out}/$1.log" note="${out}/$1-watchdog.txt" last=-1 n since=$SECONDS beat=$SECONDS
+watchdog() { # watchdog <label> <test> [seconds without a SMOKE line, 120]
+    local log="${out}/$1.log" note="${out}/$1-watchdog.txt" last=-1 n since=$SECONDS beat=$SECONDS quiet=${3:-120}
     while sleep 10; do
         n=$(grep -c 'SMOKE ' "${log}" 2>/dev/null || true)
         if [ "${n}" != "${last}" ]; then
             last=${n}
             since=$SECONDS
-        elif [ $((SECONDS - since)) -ge 120 ]; then
-            echo "SMOKE $1 watchdog: no SMOKE line for 120 s (stuck in the page or in XCUITest); stopping the test. cpu: $(cpu) mem: $(mem)" | tee -a "${note}"
+        elif [ $((SECONDS - since)) -ge "${quiet}" ]; then
+            echo "SMOKE $1 watchdog: no SMOKE line for ${quiet} s (stuck in the page or in XCUITest); stopping the test. cpu: $(cpu) mem: $(mem)" | tee -a "${note}"
             xcrun simctl io "${udid}" screenshot "${out}/screenshots/$1-stuck.png" >/dev/null 2>&1
             pkill -f "[x]codebuild test-without-building.*SmokeUITests/$2"
             return
@@ -278,6 +311,28 @@ kill "${server}" >/dev/null 2>&1 || true
 cat "${out}/facts.txt"
 ls "${out}/screenshots" "${out}/attachments" 2>/dev/null
 
+# The background save (#590, #596; ceo 2026-12-01): testBackgroundTrips, 12 trips away and back and
+# 4 kills after Home (the last 1 s after the press), each checked against the HUD's game time as
+# the app left the front, within 1 s; back paused, and 繼續 going on (a tap that does nothing says
+# whether the page got it); app-away within 10 s of Home. Last, so a stuck run loses nothing
+# before it, beside a watchdog of 300 s (a relaunch waits for 繼續上一局 up to 180 s quietly).
+code=0
+watchdog bg-trips testBackgroundTrips 300 &
+dog=$!
+run bg-trips testBackgroundTrips || code=$?
+kill "${dog}" >/dev/null 2>&1 || true
+wait "${dog}" 2>/dev/null || true
+cat "${out}/bg-trips-watchdog.txt" >>"${out}/bg-trips.txt" 2>/dev/null || true
+echo "SMOKE bg-trips: exit ${code}" | tee -a "${out}/bg-trips.txt"
+warn "${out}/bg-trips.txt"
+if [ "${code}" -ne 0 ]; then
+    echo "::error::the background save (bg-trips): xcodebuild exit ${code}"
+    grep -E 'FINDING|error:|XCTAssert' "${out}/bg-trips.log" | tail -n 30
+    status=1
+fi
+xcrun simctl terminate "${udid}" com.edwardleeee.wargame >/dev/null 2>&1 || true
+xcrun simctl terminate "${udid}" com.edwardleeee.wargame.smoketests.xctrunner >/dev/null 2>&1 || true
+
 app="${dd}/Build/Products/Debug-iphonesimulator/App.app"
 if [ -d "${app}" ]; then bash "${here}/check-app.sh" "${app}" smoke || status=1; fi
 
@@ -285,6 +340,14 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     {
         echo "### Smoke test ($(cat "${out}/device.txt"))"
         echo
+        if [ -s "${out}/warnings.txt" ]; then
+            echo "Warnings (they do not fail the run):"
+            echo
+            echo '```'
+            cat "${out}/warnings.txt"
+            echo '```'
+            echo
+        fi
         echo "xcodebuild test exit ${status}, $((SECONDS - start)) s. Steps (seconds from the app's first launch):"
         echo
         echo '```'
@@ -295,6 +358,12 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
         echo
         echo '```'
         cat "${out}/stable.txt" 2>/dev/null
+        echo '```'
+        echo
+        echo "The background save (testBackgroundTrips; diag lines left out):"
+        echo
+        echo '```'
+        grep -v ' diag ' "${out}/bg-trips.txt" 2>/dev/null
         echo '```'
         echo
         echo "The web view's screen (mobile-view):"

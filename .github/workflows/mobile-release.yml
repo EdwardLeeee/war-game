@@ -90,7 +90,8 @@ jobs:
   ios:
     needs: preflight
     runs-on: macos-latest
-    timeout-minutes: 90
+    # As mobile-pr.yml's ios job: the smoke test with the background save's trips and 按鈕不動 in parts.
+    timeout-minutes: 120
     env:
       WEB: ${{ needs.preflight.outputs.web }}
     steps:
