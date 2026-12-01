@@ -186,6 +186,12 @@ PY
 watchdog() { # watchdog <label> <test> [seconds without a SMOKE line, 120] [result line]
     local log="${out}/$1.log" note="${out}/$1-watchdog.txt" last=-1 n since=$SECONDS beat=$SECONDS quiet=${3:-120} result="${4:-}" told=0 limit
     while sleep 10; do
+        # 按鈕不動's 60 minutes (stable_until, epoch s; set for its runs only) are up: stopped.
+        if [ -n "${stable_until:-}" ] && [ "$(date +%s)" -ge "${stable_until}" ]; then
+            echo "SMOKE $1 watchdog: 按鈕不動's ${stable_minutes} minutes are up; stopping the test. mem: $(mem)" | tee -a "${note}"
+            pkill -f "[x]codebuild test-without-building.*SmokeUITests/$2"
+            return
+        fi
         n=$(grep -c 'SMOKE ' "${log}" 2>/dev/null || true)
         limit=${quiet}
         if [ "${n:-0}" = 0 ] && [ "${limit}" -lt 300 ]; then limit=300; fi
@@ -279,6 +285,14 @@ stable_run() {
 }
 minutes() { awk -v s=$((SECONDS - $1)) 'BEGIN { printf "%.1f", s / 60 }'; }
 
+# 按鈕不動 as a whole (the stand-ins and the parts, with their second tries) has 60 minutes (ceo
+# 2026-12-01: run 46588594138's parts 3 and 4 stuck twice each, 81 minutes in all, and the job hit
+# its 120 and was cancelled before the background save): then the test running is stopped (the
+# watchdog), no part more is started, 按鈕不動 fails, and the screen's measures and the background
+# save run as ever.
+stable_minutes=60
+stable_until=$(($(date +%s) + stable_minutes * 60))
+time_up() { [ "$(date +%s)" -ge "${stable_until}" ]; }
 # First the tapping side alone, on mobile-diag.js's stand-in (stable=fake): it must always pass.
 code=0
 if [ "${short}" = 0 ]; then
@@ -307,12 +321,22 @@ fi
 # that did not get to its end (the watchdog stopped it, or the page stopped asking) runs once more;
 # its first try's log, lines and screenshots stay, and the summary says it ran again. A part that
 # got to its end not ok (a box moved, a tap missed, a wrong reaction) does not run again.
+# How many parts: the page's line says ("parts": N, from part 1's run; ceo 2026-12-01, so a page cut
+# finer needs no change here); none said: 4. mobile-diag.js has a link for parts 1 to 8.
 required=0
 [ -f "${here}/../../client/src/lab/stable-buttons.ts" ] && required=1
 parts=4
 summary=""
-for k in $(seq 1 "${parts}"); do
+k=0
+while [ "${k}" -lt "${parts}" ]; do
+    k=$((k + 1))
     label="stable-buttons-${k}"
+    if time_up; then
+        summary="${summary}part ${k} and after not run (按鈕不動's ${stable_minutes} minutes were up); "
+        echo "::error::按鈕不動: its ${stable_minutes} minutes were up before part ${k}; the parts after not run"
+        status=1
+        break
+    fi
     [ "${short}" = 0 ] && relieve "part ${k}"
     if [ "${short}" = 1 ]; then
         summary="${summary}part ${k} and after not run (the runner short of memory); "
@@ -322,10 +346,19 @@ for k in $(seq 1 "${parts}"); do
     code=0
     stable_run "${label}" "mobile-stable-buttons-${k}" "${required}" "${k}" || code=$?
     note="part ${k} exit ${code} in $(minutes "${t}") min"
+    if [ "${k}" = 1 ]; then
+        said=$(grep -oE 'STABLE stable-buttons \{.*"parts":[0-9]+' "${out}/${label}.txt" | head -n 1 | sed -E 's/.*"parts":([0-9]+)$/\1/')
+        if [ -n "${said}" ] && [ "${said}" -ge 1 ] && [ "${said}" -le 8 ]; then
+            parts=${said}
+            note="${note} (the page has ${parts} parts)"
+        fi
+    fi
     if [ "${code}" -ne 0 ] && ! grep -q 'STABLE stable-buttons {.*"done":true' "${out}/${label}.txt"; then
         echo "SMOKE ${label}: did not get to its end (exit ${code}); once more"
-        relieve "part ${k} again"
-        if [ "${short}" = 1 ]; then
+        [ "${short}" = 0 ] && ! time_up && relieve "part ${k} again"
+        if time_up; then
+            note="${note}, not run again (按鈕不動's ${stable_minutes} minutes were up)"
+        elif [ "${short}" = 1 ]; then
             note="${note}, not run again (the runner short of memory)"
         else
             t=$SECONDS
@@ -352,6 +385,8 @@ for k in $(seq 1 "${parts}"); do
 done
 echo "SMOKE stable-buttons parts: ${summary}" | tee -a "${out}/stable.txt"
 cat "${out}/stable.txt"
+# The watchdogs after this (the background save's) have no 60 minutes.
+unset stable_until
 
 # The web view's screen, measured (client 2026-11-27): mobile-diag.js's "mobile-view" line in both
 # landscapes, at the system's default and largest text size, and the same page in Safari.
