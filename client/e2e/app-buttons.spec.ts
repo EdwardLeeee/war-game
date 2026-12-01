@@ -7,7 +7,7 @@
 // it should be or an error fails it. The buttons tapped, those not (and why) and those whose reaction is not checked are
 // listed (attached, and in the log).
 import { writeFileSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { KNOWN, REACTION_EXCEPTIONS } from "../src/lab/stable-buttons.ts";
 
 const SAFE = { top: 0, right: 59, bottom: 20, left: 59 };
@@ -16,14 +16,29 @@ test.use({ viewport: { width: 932, height: 430 }, deviceScaleFactor: 3, isMobile
 // The parts side by side in CI's shards (each its own game).
 test.describe.configure({ mode: "parallel" });
 
-type Line = { step: number; next: { seq: number; id: string; x: number; y: number; times: number; gap: number } | null; done: boolean; ok: boolean };
+type Line = { step: number; next: { seq: number; id: string; x: number; y: number; times: number; gap: number } | null; done: boolean; ok: boolean; late?: number; gpuLost?: number | null };
+
+/** The safe area as the app has it (WebKit here has none): the page's --safe-* (style.css), as the page loads. */
+async function appSafeArea(page: Page): Promise<void> {
+  await page.addInitScript((s) => {
+    const put = () => {
+      const r = document.documentElement.style;
+      r.setProperty("--safe-t", `${s.top}px`);
+      r.setProperty("--safe-r", `${s.right}px`);
+      r.setProperty("--safe-b", `${s.bottom}px`);
+      r.setProperty("--safe-l", `${s.left}px`);
+    };
+    if (document.documentElement !== null) put();
+    document.addEventListener("DOMContentLoaded", put);
+  }, SAFE);
+}
 
 test("已知清單是空的（R28 的兩項已照使用者 2026-11-28 選的修好；ceo：不拿來放行別的）", () => {
   expect(KNOWN.map((k) => `${k.r28} ${k.item}`)).toEqual([]);
 });
 
-test("例外清單只有這三顆，而且只放過反應（ceo 2026-12-01：#585 先收，下一支清空）", () => {
-  expect(REACTION_EXCEPTIONS.map((e) => `${e.scene} ${e.label.source}`)).toEqual(["箭塔 ^沒編隊的 [0-9]+ 名召回$", "糧倉 ^多派 1 名村民採糧$", "箭塔 ^全部離開$"]);
+test("例外清單是空的（ceo 2026-12-01：#585 的三顆在下一支清掉：箭塔兩顆照使用者選的 A 修好，糧倉蓋在自己的田旁）", () => {
+  expect(REACTION_EXCEPTIONS).toEqual([]);
 });
 
 const PARTS = 4;
@@ -32,18 +47,7 @@ for (let k = 1; k <= PARTS; k++) {
   test(`每顆按鈕都按（app 的畫面，第 ${k}／${PARTS} 部分）：位置不動、點在它上面、反應對、沒有錯誤`, async ({ page }, info) => {
     test.skip(info.project.name !== "webkit", "the app's WebKit; the computer's windows are stable-buttons.spec's");
     test.setTimeout(900_000);
-    // The safe area as the app has it (WebKit here has none): the page's --safe-* (style.css), as the page loads.
-    await page.addInitScript((s) => {
-      const put = () => {
-        const r = document.documentElement.style;
-        r.setProperty("--safe-t", `${s.top}px`);
-        r.setProperty("--safe-r", `${s.right}px`);
-        r.setProperty("--safe-b", `${s.bottom}px`);
-        r.setProperty("--safe-l", `${s.left}px`);
-      };
-      if (document.documentElement !== null) put();
-      document.addEventListener("DOMContentLoaded", put);
-    }, SAFE);
+    await appSafeArea(page);
     await page.goto(`./?test=1&mock=1&stable=1&market=1&tps=20&outpost=1&hide=1&part=${k}/${PARTS}`);
     const line = () => page.evaluate(() => (window.__stableButtons?.line ?? null) as unknown);
     for (let guard = 0; guard < 20_000; guard++) {
@@ -83,6 +87,9 @@ for (let k = 1; k <= PARTS; k++) {
       if (judged.length > 0 || s.missed.length > 0 || s.reaction === "bad") console.log(`STABLE step ${s.step} ${s.scene}/${s.label}×${s.times}: moved ${judged.map((m) => `${m.key} ${m.kind} ${m.dx},${m.dy}`).join("; ")} missed ${s.missed.join("; ")} gone ${s.gone.length} reaction ${s.reaction} ${s.reactionNote}${s.why.length > 0 ? `\n  why:\n    ${s.why.join("\n    ")}` : ""}`);
     }
     expect(r.errors, "no errors").toEqual([]);
+    // Nothing stopped the game or its picture here (WebGL lost, hidden…), no tap came late.
+    expect(r.machine, "nothing from the machine").toEqual([]);
+    expect((r.line as Line).late, "no tap late").toBe(0);
     expect(r.notPressed.filter((n) => /^(進不去|回不到)/.test(n.reason)).map((n) => `${n.scene}: ${n.reason}`), "every screen got into").toEqual([]);
     expect(r.notPressed.filter((n) => /^被蓋住/.test(n.reason)).map((n) => `${n.scene}/${n.label}: ${n.reason}`), "no button covered").toEqual([]);
     // R28-03 B (the user 2026-11-28; ceo 2026-11-30): ✕ over 收起, 派村民's ＋ beside 收起 (not ✕), folded 展開 beside ✕.
@@ -106,3 +113,53 @@ for (let k = 1; k <= PARTS; k++) {
     expect((r.line as { ok: boolean }).ok).toBe(true);
   });
 }
+
+test("點擊晚到（ceo 2026-12-01；mobile 的 run 46607747140：一下點了 81 秒，落到下一步的「回選單」上）：上一步沒點到就逾時，它的點擊在下一步才來、落在它原來的地方，記成晚到，不算這一步的點擊、不算沒點到；落點那顆按下去的樣子不判移動", async ({ page }, info) => {
+  test.skip(info.project.name !== "webkit", "the app's WebKit");
+  test.setTimeout(180_000);
+  await appSafeArea(page);
+  // Each step given up after 3 s a tap: the one not tapped times out at once.
+  await page.goto("./?test=1&mock=1&stable=1&market=1&tps=20&outpost=1&hide=1&part=1/4&stepms=3000");
+  const line = () => page.evaluate(() => (window.__stableButtons?.line ?? null) as Line | null);
+  const newSeq = async (seq: number) => expect.poll(async () => (await line())?.next?.seq ?? -1, { timeout: 70_000 }).not.toBe(seq);
+  let owed: { x: number; y: number } | null = null;
+  let late: { id: string } | null = null;
+  for (let guard = 0; guard < 2000 && late === null; guard++) {
+    const l = await line();
+    if (l?.done === true) break;
+    const next = l?.next ?? null;
+    if (next === null) {
+      await page.waitForTimeout(50);
+      continue;
+    }
+    // A button's step tapped once, not the first ones: not tapped (as a runner too slow), its tap owed.
+    if (owed === null && next.times === 1 && !next.id.startsWith("setup:") && (l?.step ?? 0) >= 3) {
+      owed = { x: next.x, y: next.y };
+      await newSeq(next.seq);
+      continue;
+    }
+    // The step after (where it is not the owed one's place): the owed tap first, where it was asked for, then its own.
+    if (owed !== null && !next.id.startsWith("setup:") && Math.hypot(next.x - owed.x, next.y - owed.y) > 20) {
+      await page.touchscreen.tap(owed.x, owed.y);
+      await page.waitForTimeout(200);
+      late = { id: next.id };
+    }
+    for (let i = 0; i < next.times; i++) {
+      await page.touchscreen.tap(next.x, next.y);
+      if (i < next.times - 1) await page.waitForTimeout(next.gap);
+    }
+    await newSeq(next.seq);
+  }
+  expect(late, "a step after the one not tapped").not.toBeNull();
+  // Its record comes after its reaction is read (next is cleared as its taps are in).
+  await expect.poll(() => page.evaluate(() => window.__stableButtons?.steps.some((s) => s.late.length > 0) ?? false), { timeout: 30_000 }).toBe(true);
+  const r = await page.evaluate(() => window.__stableButtons ?? null);
+  if (r === null) throw new Error("no results");
+  const rec = r.steps.find((s) => s.late.length > 0);
+  console.log(`STABLE late ${JSON.stringify(rec)}`);
+  expect(rec, "the late tap noted on the step it came in").toBeDefined();
+  expect(rec?.late.length).toBe(1);
+  expect(rec?.missed, "not a miss of this step").toEqual([]);
+  expect(rec?.moved.filter((m) => m.late === true && m.judged), "the pressed look where it landed not judged").toEqual([]);
+  expect((r.line as Line).late).toBe(1);
+});

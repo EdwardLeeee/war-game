@@ -1666,8 +1666,19 @@ export class MockPort implements SimPort {
         }
         break;
       }
-      case "repair":
+      case "repair": {
+        // A finished farm of ours: the first villager named works it, as the simulation's `repair` on a farm whole and
+        // finished (Order.Gather on it; a depot's 多派 sends one there, its count then counts him: #585's 糧倉 stayed 0
+        // while this did nothing). Building and mending are not in this fake world: nothing, as before.
+        const b = this.buildings.find((v) => v.id === cmd.building && v.owner === ME);
+        const farmer = own(cmd.u).find((u) => u.type === UnitType.Farmer);
+        if (b === undefined || farmer === undefined || b.type !== BuildingType.Farm || b.progress < 1000) break;
+        const s = this.rules.buildings[b.type].size;
+        goTo([farmer], b.cx + Math.floor(s / 2), b.cy + Math.floor(s / 2), Order.Gather);
+        farmer.node = b.id;
+        farmer.flags |= UnitFlag.HandPicked;
         break;
+      }
       case "trade":
         this.trade(cmd, reject);
         break;
