@@ -34,6 +34,27 @@ trap cleanup EXIT
 xcrun simctl boot "${udid}"
 xcrun simctl bootstatus "${udid}" -b >/dev/null
 
+# The page's processes (the app, its web content, the test runner): %CPU and memory, for the log.
+cpu() {
+    ps -Ao pcpu=,rss=,comm= | grep -E 'com\.apple\.WebKit\.WebContent$|/App\.app/App$|AppUITests-Runner' |
+        sed -E 's#^ *([0-9.]+) +([0-9]+) +.*/#\1 \2 #' | awk '{printf "%s %s%% %dMB; ", $3, $1, $2 / 1024}'
+}
+
+# The runner's memory (ceo 2026-11-30: the three iOS jobs GitHub cancelled, 46110331648,
+# 46116501545, 46413966536, had a runner too slow even to clean up after; macos-latest has 7 GB):
+# swap in use, memory_pressure's free percentage, and the three processes with the most memory.
+mem() {
+    local swap free top
+    swap=$(sysctl -n vm.swapusage 2>/dev/null | sed -E 's/.*used = ([0-9.]+M).*/\1/')
+    free=$(memory_pressure 2>/dev/null | sed -n 's/^System-wide memory free percentage: //p')
+    top=$(ps -Ao rss=,comm= | sort -rn | head -n 3 |
+        awk '{ rss = $1; $1 = ""; n = $0; sub(/^ +/, "", n); sub(".*/", "", n); printf "%s %dMB; ", n, rss / 1024 }')
+    printf 'swap used %s, free %s; most: %s' "${swap:-?}" "${free:-?}" "${top}"
+}
+
+# The runner's memory before the tests, for the log (ceo 2026-12-01).
+echo "SMOKE memory before the tests: $(mem)"
+
 start=$SECONDS
 xcodebuild test -project "${project}" -scheme AppSmoke -configuration Debug \
     -destination "id=${udid}" -derivedDataPath "${dd}" -resultBundlePath "${result}" \
@@ -118,24 +139,6 @@ PY
 # measures; SmokeUITests.testStableButtons taps. A box that moves, a tap that misses or a wrong
 # reaction fails the smoke test, and so the release (nothing is uploaded). Required once the game
 # built here has the client's module; before that, a page without it is only noted.
-# The page's processes (the app, its web content, the test runner): %CPU and memory, for the log.
-cpu() {
-    ps -Ao pcpu=,rss=,comm= | grep -E 'com\.apple\.WebKit\.WebContent$|/App\.app/App$|AppUITests-Runner' |
-        sed -E 's#^ *([0-9.]+) +([0-9]+) +.*/#\1 \2 #' | awk '{printf "%s %s%% %dMB; ", $3, $1, $2 / 1024}'
-}
-
-# The runner's memory (ceo 2026-11-30: the three iOS jobs GitHub cancelled, 46110331648,
-# 46116501545, 46413966536, had a runner too slow even to clean up after; macos-latest has 7 GB):
-# swap in use, memory_pressure's free percentage, and the three processes with the most memory.
-mem() {
-    local swap free top
-    swap=$(sysctl -n vm.swapusage 2>/dev/null | sed -E 's/.*used = ([0-9.]+M).*/\1/')
-    free=$(memory_pressure 2>/dev/null | sed -n 's/^System-wide memory free percentage: //p')
-    top=$(ps -Ao rss=,comm= | sort -rn | head -n 3 |
-        awk '{ rss = $1; $1 = ""; n = $0; sub(/^ +/, "", n); sub(".*/", "", n); printf "%s %dMB; ", n, rss / 1024 }')
-    printf 'swap used %s, free %s; most: %s' "${swap:-?}" "${free:-?}" "${top}"
-}
-
 # A watchdog beside each 按鈕不動 run (ceo 2026-11-28: run 46116501545 went silent for 7 minutes
 # after step 117, stuck inside an XCUITest call, so the test's own 60 s rule never ran): the page's
 # CPU into the log every minute; no new SMOKE line for 120 s: a screenshot, the CPU, then the test
@@ -159,6 +162,28 @@ watchdog() { # watchdog <label> <test>
         fi
     done
 }
+
+# The simulator shut down and booted again before 按鈕不動, CoreSimulator's service too (ceo
+# 2026-12-01): what the main smoke test left goes back (run 46522558631: free 67% → 80%; its four
+# parts the fastest yet, 2.3–3.4 minutes). Then a runner still short of memory stops here, to be run
+# again: its 按鈕不動 and background-save runs crawl and get stuck, and GitHub may cancel the whole
+# job with nothing kept (46467470331, 46479702064, 46486988963, 46487201165: 1.4–2.4 GB in swap
+# here, then 3–9% free and taps of 10–120 s; the smooth runs had none). 1 GB or more in swap after
+# the restart fails; the free percentage jumps too much (4–68% on one runner) to judge by.
+echo "SMOKE memory before the simulator's restart: $(mem)"
+t=$SECONDS
+xcrun simctl shutdown "${udid}" >/dev/null 2>&1 || true
+killall -9 com.apple.CoreSimulator.CoreSimulatorService >/dev/null 2>&1 || true
+sleep 10
+xcrun simctl boot "${udid}" || echo "::warning::the simulator did not boot again"
+xcrun simctl bootstatus "${udid}" -b >/dev/null
+sleep 20
+swapped=$(sysctl -n vm.swapusage 2>/dev/null | sed -nE 's/.*used = ([0-9]+)(\.[0-9]+)?M.*/\1/p')
+echo "SMOKE memory after the simulator's restart ($((SECONDS - t)) s): $(mem)"
+if [ -n "${swapped}" ] && [ "${swapped}" -ge 1024 ]; then
+    echo "::error::這台 runner 缺記憶體：模擬器重開之後 swap 還有 ${swapped} MB（$(mem)），不是測試或遊戲的問題，請重跑 / this runner is short of memory even after the simulator's restart: run the job again"
+    exit 1
+fi
 
 # One run of testStableButtons beside its watchdog: stable_run <label> <link> <required> [part];
 # returns xcodebuild's exit; its SMOKE lines (and the watchdog's) in <label>.txt.
