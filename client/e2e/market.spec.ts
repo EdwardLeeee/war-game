@@ -74,7 +74,7 @@ test("市場（D-101）：面板寫買 100、賣 100 的價錢；按一下就成
   const sellWood = panel.getByRole("button", { name: /^賣 100 木/ });
   await expect(buyFood).toContainText("付 100 金");
   await expect(sellWood).toContainText("得 70 金");
-  await expect(panel.locator(".market-note")).toHaveText(NOTE);
+  await expect(page.locator(".sel-info .market-note")).toHaveText(NOTE);
   await shot(page, info, "market-panel-first");
   // One tap, one lot: food 300 → 400, gold 400 → 300; the price up 5.
   await buyFood.tap();
@@ -91,7 +91,7 @@ test("市場（D-101）：面板寫買 100、賣 100 的價錢；按一下就成
   // Opened again: no note (this device has seen it).
   await page.locator(".sel-info").getByRole("button", { name: "取消選取" }).tap();
   await openMarket(page);
-  await expect(panel.locator(".market-note")).toHaveCount(0);
+  await expect(page.locator(".sel-info .market-note")).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem("war-game.proto.marketHint"))).toBe("seen");
   await shot(page, info, "market-panel-again");
 });
@@ -99,7 +99,7 @@ test("市場（D-101）：面板寫買 100、賣 100 的價錢；按一下就成
 test("市場的說明要看過才算（ceo 2026-11-20）：剛打開就暫停、繼續（面板重畫），說明還在；開著 4 秒以上才算看過，關掉再打開就不再出現", async ({ page }) => {
   await start(page, "&market=1");
   await openMarket(page);
-  const note = page.locator(".market .market-note");
+  const note = page.locator(".sel-info .market-note");
   await expect(note).toHaveText(NOTE);
   // 暫停 and 繼續 at once: the panel built again each time (its line of waiting orders), the note still there.
   await page.evaluate(() => window.__proto?.game?.pause());
