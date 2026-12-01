@@ -301,6 +301,26 @@ final class SmokeUITests: XCTestCase {
 
     private func epochMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
+    /// Taps mobile-diag.js's 美術 link `link` on the start screen, then reads the diag line's "art"
+    /// (localStorage's war-game.proto.art as JSON: null, or "off") until it is `want`, at most
+    /// 10 s. Returns the last read; "no link" when the link never showed.
+    private func setArt(_ link: String, want: String) -> String {
+        let a = app.links[link].firstMatch
+        if !a.waitForExistence(timeout: 30) { return "no link" }
+        a.tap()
+        var last = "not read"
+        let end = Date().addingTimeInterval(10)
+        repeat {
+            let e = first(.staticText, "label BEGINSWITH %@", "mobile-diag ")
+            if e.waitForExistence(timeout: 5), let r = e.label.range(of: #""art":(null|"[^"]*")"#, options: .regularExpression) {
+                last = String(e.label[r].dropFirst(6))
+                if last == want { return last }
+            }
+            usleep(500_000)
+        } while Date() < end
+        return last
+    }
+
     /// The diag line once, raw, logged.
     private func diagLine(_ tag: String) -> String {
         let e = first(.staticText, "label BEGINSWITH %@", "mobile-diag ")
@@ -520,6 +540,12 @@ final class SmokeUITests: XCTestCase {
         log("launched")
         let start = app.buttons["開始"].firstMatch
         if !start.waitForExistence(timeout: 180) { throw stop("開始 never appeared") }
+        // 美術 off for this game (ceo 2026-12-01; mobile-diag.js's link): the background save has no
+        // use for it, and on a 7 GB runner it ran short of memory. With smoke.sh's services removed
+        // too, swap at most 0.6–1.5 GB against 2.1–4.4 GB, three pairs on one runner each (runs
+        // 46565163916, 46576292958). Not turned off: a warning only (the same test, more memory).
+        let artOff = setArt("mobile-art-off", want: "\"off\"")
+        log(artOff == "\"off\"" ? "美術 off for this game" : "WARNING: 美術 not turned off for the background save (art \(artOff))")
         start.tap()
         log("tapped 開始")
         let ok = app.buttons["知道了"].firstMatch
@@ -577,6 +603,15 @@ final class SmokeUITests: XCTestCase {
             // Some game time before the next one, so its save is told from this one's.
             _ = waitForGameTime(back + 40, timeout: 120)
         }
+
+        // 美術 back to its default, checked (ceo 2026-12-01): a key left "off" would give the next
+        // test or the next launch on this simulator a game without art. On the start screen again.
+        app.terminate()
+        app.launch()
+        if !first(.button, "label BEGINSWITH %@", "繼續上一局").waitForExistence(timeout: 180) { log("no 繼續上一局 on the start screen after the last kill") }
+        let artNow = setArt("mobile-art-default", want: "null")
+        log("美術 back to its default: art \(artNow)")
+        if artNow != "null" { findings.append("美術 not back to its default after the background save (art \(artNow))") }
 
         let sorted = delays.sorted()
         if let last = sorted.last {
