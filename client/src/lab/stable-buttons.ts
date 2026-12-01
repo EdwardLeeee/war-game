@@ -53,6 +53,8 @@ interface Move {
   known?: string;
   /** The tap had changed the screen (context()) when it moved. */
   otherScreen?: boolean;
+  /** Only seen, by a pressed look's size, on the button a late tap of the step before landed on (lateTaps): not judged. */
+  late?: boolean;
 }
 
 interface StepRecord {
@@ -65,6 +67,11 @@ interface StepRecord {
   missed: string[];
   /** Taps after the button was gone (nothing left to cancel…): noted, not misses. */
   gone: string[];
+  /**
+   * Taps of the step before that came only now, where that step asked for them (a slow machine: mobile 2026-12-01, a tap
+   * of 81 s; the next step's first tap landed on the button before): noted, not misses, not counted as this step's.
+   */
+  late: string[];
   /** The tap changed the screen (another panel or dialog): what moved then is reported, not judged. */
   otherScreen: boolean;
   moved: Move[];
@@ -83,7 +90,7 @@ interface StepRecord {
    * the step's ms from asking for its taps to its record, its frames and their gaps (ms, the most and the middle one),
    * the world's units and the page's elements at its end.
    */
-  load?: { ms: number; frames: number; frameMax: number; frameMid: number; units: number; nodes: number };
+  load?: { ms: number; frames: number; frameMax: number; frameMid: number; units: number; nodes: number; paused: boolean; ticks: number };
   reactionNote: string;
 }
 
@@ -108,6 +115,11 @@ interface Results {
   layoutSeen: string[];
   /** Buttons beside ✕, 收起 or 展開 (left of it, its line, within 16 px): listed, not judged (no one has ruled on them). */
   neighbours: string[];
+  /**
+   * What stopped the game or its picture, not this page (ceo 2026-12-01): 「gpu-lost 第 N 步」 (WebGL lost: the game pauses
+   * and asks for a reload, mobile's run 46605113997), 「app-away」, 「hidden」, 「portrait」, each with the step.
+   */
+  machine: string[];
   done: boolean;
 }
 
@@ -132,7 +144,8 @@ const MOVE_PX = 1;
  * A step not tapped in this long is given up (a runner gone, a tap that never came): 30 s and 15 s a tap (the app's
  * XCUITest takes 6–7 s a tap in CI's simulator: run 46090502053's ten took 69 s, past the 60 s this was).
  */
-const stepTimeoutMs = (times: number) => 30_000 + 15_000 * times;
+let stepMs: number | null = null;
+const stepTimeoutMs = (times: number) => (stepMs === null ? 30_000 + 15_000 * times : stepMs * times);
 
 /** Pressed again and again: − and +, 訓練, 買賣, 叫 1 名, 取消訓練, 村民目標. */
 const REPEATED = /^(多要|少要) 1 名|^村民目標(多|少)|^(糧|木|金)(多|少)一點|^訓練|^取消訓練|^買 |^賣 |^叫 1 名/;
@@ -174,16 +187,13 @@ export interface Known {
  * (a move fails); another button with the same 「bad」, or this one with another, fails. Listed on the line (excepted).
  */
 export const REACTION_EXCEPTIONS: readonly { scene: string; label: RegExp; note: RegExp; why: string }[] = [
-  { scene: "箭塔", label: /^沒編隊的 [0-9]+ 名召回$/, note: /^召回以後兵沒有走出去/, why: "前面叫兵超過現有的兵，還有等新兵的名額，召回出來的兵像是又被叫回去（推測；下一支用真的模擬查證）" },
-  { scene: "糧倉", label: /^多派 1 名村民採糧$/, note: /按了沒造成變化：附近在採的人數/, why: "派出去的村民去種主城旁的田，算給主城，這座糧倉一直是 0（假世界造不出來）" },
-  { scene: "箭塔", label: /^全部離開$/, note: /^兵沒有走出去/, why: "同箭塔召回：前面叫兵超過現有的兵，還有等新兵的名額，離開的兵像是又被叫回去，所以一直不是 0（推測；下一支用真的模擬查證，ceo 2026-12-01 選 A）" },
 ];
 
 export const KNOWN: readonly Known[] = [
   // R28-01 (只選遠程兵) and R28-02 (✕ and 收起), the user's choices 2026-11-28, fixed in this PR: none left.
 ];
 
-const results: Results = { line: {}, knownSeen: [], notCovered: [], steps: [], pressedList: [], notPressed: [], noReaction: [], changedOnly: [], errors: [], excepted: [], layout: [], layoutSeen: [], neighbours: [], done: false };
+const results: Results = { line: {}, knownSeen: [], notCovered: [], steps: [], pressedList: [], notPressed: [], noReaction: [], changedOnly: [], errors: [], excepted: [], layout: [], layoutSeen: [], neighbours: [], machine: [], done: false };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
@@ -221,7 +231,9 @@ let stepNo = 0;
 let partNo = 0;
 let seq = 0;
 let planned = 0;
-const counts = { movedCount: 0, pressedPx: 0, miss: 0, bad: 0, scenesMissed: 0, covered: 0, layout: 0 };
+const counts = { movedCount: 0, pressedPx: 0, miss: 0, bad: 0, scenesMissed: 0, covered: 0, layout: 0, late: 0 };
+/** The step WebGL was lost at (the game paused for good, its picture gone): what is measured after it is not counted. */
+let gpuLostAt: number | null = null;
 function setLine(next: Next | null, done = false): void {
   const moved = results.steps.flatMap((s) => s.moved.filter((m) => m.judged && m.known === undefined)).slice(0, 5);
   // KNOWN's (R28), each with the most measured: never hidden (ceo 2026-11-28).
@@ -248,7 +260,11 @@ function setLine(next: Next | null, done = false): void {
     layout: counts.layout,
     // The named exceptions met (their reaction let pass, REACTION_EXCEPTIONS): never hidden.
     excepted: results.excepted.map((e) => `${e.scene}/${norm(e.label)}`),
-    ok: counts.movedCount === 0 && counts.miss === 0 && counts.bad === 0 && results.errors.length === 0 && counts.scenesMissed === 0 && counts.covered === 0 && counts.layout === 0,
+    // Taps of a step that came in the next one (a slow machine): not misses (ceo 2026-12-01), counted here.
+    late: counts.late,
+    // WebGL lost (the machine's memory): the step; not ok, what came after not counted as the buttons' (ceo 2026-12-01).
+    gpuLost: gpuLostAt,
+    ok: counts.movedCount === 0 && counts.miss === 0 && counts.bad === 0 && results.errors.length === 0 && counts.scenesMissed === 0 && counts.covered === 0 && counts.layout === 0 && gpuLostAt === null,
     done,
   };
   results.done = done;
@@ -479,12 +495,20 @@ function ratioNow(): Ratio | null {
 /** Soldiers in the building whose panel is up: its counts (哨所's too, not its note) and whether 召回's line is there. */
 const insideCounts = () => [...document.querySelectorAll(".sel-info .garrison-count:not(.outpost-note)")].filter(visible).map((e) => (e.textContent ?? "").trim());
 const recallShown = () => [...document.querySelectorAll<HTMLElement>(".sel-info button")].some((b) => visible(b) && /召回$/.test(labelOf(b)));
-const allOut = () => insideCounts().every((t) => /^0\//.test(t)) && !recallShown();
-/** Till they are all out, at most 60 s: "" or why not. */
+/** Places kept for new soldiers (等新兵) on the panel up. */
+const callWaiting = () => [...document.querySelectorAll(".sel-info .call-waiting")].some((e) => visible(e) && (e.textContent ?? "").trim() !== "");
+/** None in it, none on their way in (the user 2026-12-01, A: 全部離開 stops them too), no 召回, no place kept. */
+const allOut = () => insideCounts().every((t) => /^0\//.test(t) && !/正過來/.test(t)) && !recallShown() && !callWaiting();
+/** How long they must stay out: one on its way in that was not stopped walks in within it (the fake world's 20 ticks a second). */
+const STAY_OUT_MS = 1500;
+/** Till they are all out, at most 60 s, and still out STAY_OUT_MS later: "" or why not. */
 async function waitAllOut(): Promise<string> {
   const t0 = performance.now();
   while (!allOut() && performance.now() - t0 < 60_000) await frame();
-  return allOut() ? "" : `兵沒有走出去（60 秒後：${insideCounts().join("、")}${recallShown() ? "，還有召回" : ""}）`;
+  if (!allOut()) return `兵沒有走出去（60 秒後：${insideCounts().join("、")}${recallShown() ? "，還有召回" : ""}${callWaiting() ? "，還有等新兵" : ""}）`;
+  const t1 = performance.now();
+  while (allOut() && performance.now() - t1 < STAY_OUT_MS) await frame();
+  return allOut() ? "" : `兵出去了又有兵進來（${insideCounts().join("、")}）`;
 }
 
 /**
@@ -508,6 +532,34 @@ function recordEvents(): void {
     if (lastEvents.length > 12) lastEvents.shift();
   };
   for (const type of ["pointerdown", "pointerup", "pointercancel", "touchstart", "touchend", "touchcancel", "click"]) document.addEventListener(type, on, { capture: true, passive: true });
+}
+
+/**
+ * What stops the game or its picture, not this page (ceo 2026-12-01; mobile's run 46605113997: WebGL lost, the game paused
+ * with 「畫面資源不足，請重新整理」, 市場's 買賣 then 「看到 0」): each with its step, in results.machine; WebGL lost also on
+ * the line (gpuLost), from where nothing is counted as the buttons'. The canvas's events do not bubble: caught on the way down.
+ */
+function recordMachine(): void {
+  const note = (what: string) => {
+    if (results.machine.length < 20) results.machine.push(`${what} 第 ${stepNo} 步`);
+  };
+  window.addEventListener(
+    "webglcontextlost",
+    () => {
+      if (gpuLostAt === null) gpuLostAt = stepNo;
+      note("gpu-lost");
+    },
+    true,
+  );
+  window.addEventListener("webglcontextrestored", () => note("gpu-restored"), true);
+  document.addEventListener("app-away", () => note("app-away"));
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) note("hidden");
+  });
+  const portrait = typeof matchMedia === "function" ? matchMedia("(orientation: portrait)") : null;
+  portrait?.addEventListener("change", () => {
+    if (portrait.matches) note("portrait");
+  });
 }
 
 const PLUSMINUS = /^(多要|少要) 1 名|^村民目標(多|少)|^(糧|木|金)(多|少)(一點|留)|^(多|少)留守 1 名|^(多|少)派 1 名|^叫 1 名|^訓練|^取消訓練|^(買|賣) /;
@@ -578,24 +630,23 @@ function reactionFor(label: string, el: HTMLElement): Reaction | string {
       return now !== null && b !== null && (up ? now > (b as number) : now < (b as number)) ? "" : `按了沒造成變化：${pm?.[1]}預留 ${String(b)} → ${String(now)}`;
     });
   }
-  // 召回 (a group out of a building): out before the next step (its line gone), as 全部離開.
+  // 召回 (a group out of a building, those of it on their way in stopped too: the user 2026-12-01, A): its line gone before
+  // the next step, and still gone STAY_OUT_MS later (none of the group walked in after it).
   if (/召回$/.test(label)) {
-    const same = norm(label);
-    const inside = () => Number(/^([0-9]+)\//.exec(insideCounts()[0] ?? "")?.[1] ?? "NaN");
+    // Whose (「編隊 1 的」「沒編隊的」), not how many: the group's number kept, the count not.
+    const whose = label.replace(/ [0-9]+ 名召回$/, "");
+    const inside = () => insideCounts()[0] ?? "";
+    // The group's line, whatever its number now.
+    const shown = () => [...document.querySelectorAll<HTMLElement>(".sel-info button")].some((x) => visible(x) && /召回$/.test(labelOf(x)) && labelOf(x).replace(/ [0-9]+ 名召回$/, "") === whose);
     return exact(
       () => inside(),
-      async (b) => {
-        // Out: its line gone, or fewer in it than before (others called earlier may still be coming in meanwhile).
+      async () => {
         const t0 = performance.now();
-        const shown = () => [...document.querySelectorAll<HTMLElement>(".sel-info button")].some((x) => visible(x) && norm(labelOf(x)) === same);
-        // The fewest in it meanwhile: one called earlier (等新兵) may come in as the recalled one goes.
-        let low = inside();
-        const out = () => !shown() || low < (b as number);
-        while (!out() && performance.now() - t0 < 60_000) {
-          await frame();
-          low = Math.min(low, inside());
-        }
-        return out() ? "" : `召回以後兵沒有走出去（60 秒後「${label}」還在，裡面 ${inside()} 名）`;
+        while (shown() && performance.now() - t0 < 60_000) await frame();
+        if (shown()) return `召回以後兵沒有走出去（60 秒後「${label}」還在，${inside()}）`;
+        const t1 = performance.now();
+        while (!shown() && performance.now() - t1 < STAY_OUT_MS) await frame();
+        return shown() ? `召回以後這一組又有兵進去（${inside()}）` : "";
       },
     );
   }
@@ -777,12 +828,31 @@ function reactionFor(label: string, el: HTMLElement): Reaction | string {
 
 // --- the scenes ---------------------------------------------------------------------------------------------------
 
+/** Within this of where a step asked for its taps, a tap is that step's (a finger's slop, TAP_SLOP_PX, and some). */
+const TAP_NEAR_PX = 12;
+/** A pressed look's largest move (theme A 3 px down, B 0.97 of its size) and 1 px: a late tap's mark on what it hit. */
+const LATE_PRESS_PX = 4;
+/** A step that timed out: where it asked for its taps and how many never came (they may come in the next step). */
+let owed: { x: number; y: number; left: number } | null = null;
+
 /** The runner taps (x, y) `times` times: resolves when it has, or with the taps' misses. */
-async function tapStep(id: string, x: number, y: number, times: number, gap: number, target: HTMLElement | null): Promise<{ missed: string[]; gone: string[]; timedOut: boolean }> {
+async function tapStep(id: string, x: number, y: number, times: number, gap: number, target: HTMLElement | null): Promise<{ missed: string[]; gone: string[]; late: string[]; lateOn: string[]; timedOut: boolean }> {
   const missed: string[] = [];
   const goneTaps: string[] = [];
+  const late: string[] = [];
+  const lateOn: string[] = [];
+  const before = owed;
   let got = 0;
+  const near = (e: Event, p: { x: number; y: number }) => e instanceof MouseEvent && Math.hypot(e.clientX - p.x, e.clientY - p.y) <= TAP_NEAR_PX;
   const up = (e: Event) => {
+    // A tap the step before asked for, at its place and not at this one's: its, late (ceo 2026-12-01), not this step's.
+    if (before !== null && before.left > 0 && near(e, before) && !near(e, { x, y })) {
+      before.left--;
+      const hit = (e.target instanceof Element ? e.target.closest("button") : null) as HTMLElement | null;
+      if (hit !== null) lateOn.push(labelOf(hit));
+      late.push(`上一步晚到的點擊落在 ${hit === null ? `${(e.target as Element | null)?.tagName ?? "?"}` : labelOf(hit)}`);
+      return;
+    }
     got++;
     if (target !== null) {
       const hit = (e.target instanceof Element ? e.target.closest("button") : null) as HTMLElement | null;
@@ -800,12 +870,16 @@ async function tapStep(id: string, x: number, y: number, times: number, gap: num
   while (got < times && performance.now() - t0 < stepTimeoutMs(times)) await sleep(30);
   document.removeEventListener("pointerup", up, true);
   setLine(null);
-  return { missed, gone: goneTaps, timedOut: got < times };
+  // Owed now: this step's taps that never came; else what the step before still owes.
+  owed = got < times ? { x, y, left: times - got } : before !== null && before.left > 0 ? before : null;
+  counts.late += late.length;
+  return { missed, gone: goneTaps, late, lateOn, timedOut: got < times };
 }
 
-/** The step's load (StepRecord.load). */
-function loadNow(t0: number, gaps: number[]): NonNullable<StepRecord["load"]> {
+/** The step's load (StepRecord.load); `tick0`: the world's tick as it began (how far the game went meanwhile). */
+function loadNow(t0: number, gaps: number[], tick0: number): NonNullable<StepRecord["load"]> {
   const sorted = [...gaps].sort((a, b) => a - b);
+  const h = hook().header();
   return {
     ms: Math.round(performance.now() - t0),
     frames: gaps.length,
@@ -813,6 +887,9 @@ function loadNow(t0: number, gaps: number[]): NonNullable<StepRecord["load"]> {
     frameMid: Math.round(sorted[sorted.length >> 1] ?? 0),
     units: hook().units().length,
     nodes: document.getElementsByTagName("*").length,
+    // Whether the game stood still (paused at the end, or not one tick): a reaction then could not come (ceo 2026-12-01).
+    paused: h.paused,
+    ticks: h.tick - tick0,
   };
 }
 
@@ -892,15 +969,28 @@ function buildingScene(type: number, name: string): Scene {
     enter: async () => {
       await calm();
       const g = hook();
-      let b = g.buildings().find((v) => v.type === type && v.owner === g.me());
+      // 糧倉: its own, made once (the fake world's first is beside home, and its fields too, counted by the main city).
+      let b = g.buildings().find((v) => v.type === type && v.owner === g.me() && (type !== 4 || v.id === id));
       if (b === undefined) {
         const home = g.home() ?? { cx: 20, cy: 70 };
         // 礦場 by a gold mine, 糧倉 by berries (their 多派 sends someone to gather by them only then: 「附近沒有金礦」; a
         // 糧倉 away from both sent its villager to a field far off, never counted near it: ceo 2026-12-01), the nearest to home.
-        // 糧倉: by our 農田 first (its 多派 sends a villager to an empty field before berries).
-        const farm = type === 4 ? g.buildings().find((v) => v.type === 5 && v.owner === g.me()) : undefined;
+        // 糧倉: by a 農田 of its own, away from home (its 多派 sends a villager to the nearest empty field, counted by the
+        // building nearest that field: by the farms beside the main city, the main city's, and the 糧倉's stayed 0, #585).
+        let farm: { cx: number; cy: number } | undefined;
+        if (type === 4) {
+          const at = g.buildSpotNear(5, home.cx + 12, home.cy - 10);
+          if (at !== null) {
+            g.addBuilding(5, at.x, at.y);
+            for (let i = 0; i < 60 && farm === undefined; i++) {
+              await sleep(100);
+              farm = g.buildings().find((v) => v.type === 5 && v.owner === g.me() && v.cx === at.x && v.cy === at.y);
+            }
+          }
+        }
         const kind = type === 3 ? 1 : type === 4 ? 2 : -1;
-        const gold = farm !== undefined ? { cx: farm.cx, cy: farm.cy } : kind < 0 ? undefined : g.nodes().filter((n) => n.kind === kind).sort((a, c) => Math.hypot(a.cx - home.cx, a.cy - home.cy) - Math.hypot(c.cx - home.cx, c.cy - home.cy))[0];
+        // In front of its field (south-east): behind it, the field's picture took the taps meant for it.
+        const gold = farm !== undefined ? { cx: farm.cx + 3, cy: farm.cy + 3 } : kind < 0 ? undefined : g.nodes().filter((n) => n.kind === kind).sort((a, c) => Math.hypot(a.cx - home.cx, a.cy - home.cy) - Math.hypot(c.cx - home.cx, c.cy - home.cy))[0];
         const spot = gold !== undefined ? g.buildSpotNear(type, gold.cx, gold.cy) : g.buildSpotNear(type, home.cx + 5, home.cy + 5);
         if (spot === null) {
           why = "找不到地方蓋";
@@ -909,7 +999,7 @@ function buildingScene(type: number, name: string): Scene {
         g.addBuilding(type, spot.x, spot.y);
         for (let i = 0; i < 60 && b === undefined; i++) {
           await sleep(100);
-          b = g.buildings().find((v) => v.type === type && v.owner === g.me());
+          b = g.buildings().find((v) => v.type === type && v.owner === g.me() && v.cx === spot.x && v.cy === spot.y);
         }
         if (b === undefined) {
           why = "蓋了沒出現";
@@ -1517,10 +1607,19 @@ async function runScene(scene: Scene): Promise<void> {
     stepNo++;
     planned = Math.max(planned, stepNo + 1);
     const t0 = performance.now();
+    const tick0 = hook().header().tick;
     const w = watch(stepNo, norm(label), `${key}`);
     const tap = await tapStep(`${scene.name}:${norm(label)}`, x, y, times, GAP_MS, el);
     await sleep(AFTER_MS);
     const { moved, pressed, otherScreen, why: whyMoved, gaps } = w.stop();
+    // A late tap of the step before on a button here: its pressed look, only seen, is not this step's move (ceo 2026-12-01;
+    // mobile's run 46607747140: 回選單 1 px down as 關閉 was tapped, the tap of 81 s before landing on it).
+    for (const m of moved) {
+      if (m.kind !== "seen" || Math.max(Math.abs(m.dx), Math.abs(m.dy)) > LATE_PRESS_PX) continue;
+      if (!tap.lateOn.some((l) => norm(l) === m.key.split("|")[1])) continue;
+      m.late = true;
+      m.judged = false;
+    }
     for (const m of moved) {
       if (!m.judged) continue;
       const px = Math.max(Math.abs(m.dx), Math.abs(m.dy));
@@ -1539,6 +1638,7 @@ async function runScene(scene: Scene): Promise<void> {
       setup: false,
       missed: tap.missed,
       gone: tap.gone,
+      late: tap.late,
       otherScreen,
       moved,
       pressed,
@@ -1546,7 +1646,7 @@ async function runScene(scene: Scene): Promise<void> {
       reaction: typeof reaction === "string" ? "unknown" : note === "" ? "ok" : "bad",
       reactionKind: typeof reaction === "string" ? "none" : reaction.kind,
       reactionNote: note,
-      load: loadNow(t0, gaps),
+      load: loadNow(t0, gaps, tick0),
     };
     results.steps.push(rec);
     results.pressedList.push({ scene: scene.name, label, times });
@@ -1565,7 +1665,15 @@ async function runScene(scene: Scene): Promise<void> {
       rec.reaction = "unknown";
       results.excepted.push({ scene: scene.name, label, note: rec.reactionNote, why: excused.why });
     }
-    if (rec.reaction === "bad") counts.bad++;
+    // The game stood still meanwhile, not by this page (WebGL lost, the app away…): said with its reaction.
+    if (rec.reaction === "bad" && rec.load !== undefined && (rec.load.paused || rec.load.ticks === 0) && results.machine.length > 0) rec.reactionNote += `（遊戲停著：${results.machine.join("、")}）`;
+    // WebGL lost (the machine's memory, ceo 2026-12-01): from that step on, nothing is counted as the buttons' (the line's
+    // gpuLost says so, and ok is false: the rest was not measured).
+    if (gpuLostAt !== null) {
+      counts.movedCount -= moved.filter((m) => m.judged && m.known === undefined).length;
+      counts.miss -= tap.missed.length + (tap.timedOut ? 1 : 0);
+      if (rec.reaction === "bad") rec.reactionNote += "（WebGL 掉了以後，不算）";
+    } else if (rec.reaction === "bad") counts.bad++;
     setLine(null);
     writeLines(rec);
   }
@@ -1585,6 +1693,7 @@ export async function runStableButtons(): Promise<void> {
   }
   window.__stableButtons = results;
   recordEvents();
+  recordMachine();
   // ?part=k/m or ?part=k (of 4): every m-th screen from the k-th, each part its own game from 開始 (this page's load),
   // what it needs set up by its screens. Playwright's tests and the app (mobile 2026-12-01, #598: a run in four) alike.
   // Read first: the line says which part from its first writing (mobile 2026-12-01, #602).
@@ -1599,6 +1708,9 @@ export async function runStableButtons(): Promise<void> {
   }
   const reps = Number(q.get("reps") ?? "10");
   REPEAT = Number.isInteger(reps) && reps >= 2 && reps <= 10 ? reps : 10;
+  // ?stepms=N (500–60000): a step given up after N ms a tap; the late-tap test (e2e/app-buttons.spec.ts) lets one time out.
+  const ms = Number(q.get("stepms") ?? "");
+  stepMs = Number.isInteger(ms) && ms >= 500 && ms <= 60_000 ? ms : null;
   window.addEventListener("error", (e) => results.errors.push(`error: ${e.message}`));
   window.addEventListener("unhandledrejection", (e) => results.errors.push(`rejection: ${String(e.reason)}`));
   const error = console.error.bind(console);

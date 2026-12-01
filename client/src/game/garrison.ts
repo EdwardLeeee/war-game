@@ -2,7 +2,7 @@
 // finished main city or arrow tower and shoot from inside; 全部出來 lets them out. With the
 // feature off nothing here shows (features.ts).
 
-import { BuildingType, type CommandBody, Order } from "../sim.ts";
+import { BuildingType, type CommandBody, Order, UnitType } from "../sim.ts";
 
 /** The prompt while picking the building; mixed selections are told who goes. */
 export const GARRISON_PROMPT = "點自己的主城或箭樓：遠程兵和法師躲進去";
@@ -44,6 +44,22 @@ export const GARRISON_BUILDINGS: readonly number[] = [BuildingType.MainCity, Bui
  * 全軍) leave it where it is; only the building's 全部出來 lets it out (ceo 2026-10-07).
  */
 export const isHiding = (order: number): boolean => order === Order.Garrison;
+
+/**
+ * 全部離開／召回 on a main city's or arrow tower's panel also stop those on their way in (the user 2026-12-01 chose A:
+ * 連路上的兵一起取消): they stand where they are, and those of a group then walk back to it (D-111). `leave` lets out only
+ * those inside; the others walked in after it. `stop` leaves a villager standing for good, out of 經濟分配 (D-066), so a
+ * villager would be released to work instead; none goes this way now (the simulation hides only GARRISON_TYPES).
+ */
+export function stopComing(coming: readonly { id: number; type: number }[]): CommandBody[] {
+  const ids = (farmers: boolean) => coming.filter((c) => (c.type === UnitType.Farmer) === farmers).map((c) => c.id).sort((a, b) => a - b);
+  const villagers = ids(true);
+  const soldiers = ids(false);
+  const out: CommandBody[] = [];
+  if (soldiers.length > 0) out.push({ c: "stop", u: soldiers });
+  if (villagers.length > 0) out.push({ c: "release", u: villagers });
+  return out;
+}
 
 // --- ＋遠程／＋法師 (D-080, user 2026-10-09: 「箭塔應該是可以點擊然後把弓箭手或是法師放進去」) ----
 // From our own arrow tower or main city: each tap calls one soldier of that type in with the

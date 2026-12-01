@@ -106,7 +106,7 @@ import { autoTrainBuildings, features, garrisonTypes, hasCrystal, holdsOf, outpo
 import { stoneOf } from "./siege.ts";
 import { Charges } from "./follow.ts";
 import { SentStances } from "./stances.ts";
-import { type Callable, callFullText, callNoneText, isHiding, pickToHide } from "./garrison.ts";
+import { type Callable, callFullText, callNoneText, isHiding, pickToHide, stopComing } from "./garrison.ts";
 import { buildingPlan, ENTER_PROMPT, ENTER_WRONG_TARGET, enterNowhereText, enterOn, enterPlaceAt, type EnterPlan, type EnterSoldier, townPlan, walkingTo, withoutUnits } from "./enter.ts";
 import { EnterLayer } from "../ui/enter-layer.ts";
 import { allIn, orderState } from "./orders.ts";
@@ -1145,8 +1145,9 @@ export class Game implements GestureHost {
     this.controls.setWaiting(this.pending.waiting);
     // 堅守 or 取消 (stop and hold): what the next order goes by until the snapshot shows it (D-081).
     if (cmd.c === "stance") this.stances.note(cmd.u, cmd.stance, this.view?.header?.[H.tick] ?? 0);
-    // 全部離開 gives up the places it kept too (D-138 B).
-    if (cmd.c === "leave" && this.callSlots.drop(cmd.building) > 0) this.toast(CALL_WAIT_TEXT.gone);
+    // 全部離開 gives up the places it kept too (D-138 B); a group's 召回 (leave naming them) leaves them (the user 2026-12-01:
+    // 召回只管那一組), 沒編隊的 gives them up itself (buildingRecall).
+    if (cmd.c === "leave" && cmd.u === undefined && this.callSlots.drop(cmd.building) > 0) this.toast(CALL_WAIT_TEXT.gone);
     if (cmd.c === "move" || cmd.c === "attack" || cmd.c === "retreat") {
       // The player's own 前進, 攻擊 or 撤退 ends a soldier's stay in a garrison (GDD §5); it stays
       // in its group and goes where he sent it. Below the least a town needs, he is told.
@@ -2353,7 +2354,7 @@ export class Game implements GestureHost {
       } else going.push(id);
     }
     for (const [building, ids] of [...inside].sort((a, b) => a[0] - b[0])) this.command({ c: "leave", building, u: ids });
-    if (going.length > 0) this.command({ c: "stop", u: going });
+    for (const cmd of stopComing(going.map((id) => ({ id, type: view.unitType(id) })))) this.command(cmd);
     return going.length + [...inside.values()].reduce((n, ids) => n + ids.length, 0);
   }
 
@@ -2394,9 +2395,10 @@ export class Game implements GestureHost {
 
   /**
    * A main city, arrow tower or outpost of ours (7a, 7b): the kinds of those inside, how many are on
-   * their way, and those inside by group (null: in no group).
+   * their way, and those inside by group (null: in no group); in a main city or arrow tower, a group's
+   * on their way in too (`coming`, the user 2026-12-01: 召回 stops them as well), a group with only those listed.
    */
-  buildingSeats(building: number): { kinds: number[]; coming: number; out: number; groups: { group: number | null; ids: number[] }[] } {
+  buildingSeats(building: number): { kinds: number[]; coming: number; out: number; groups: { group: number | null; ids: number[]; coming: number[] }[] } {
     const view = this.view;
     const u = view?.curr?.snap.units;
     const b = view?.curr?.snap.buildings;
@@ -2405,6 +2407,7 @@ export class Game implements GestureHost {
     const outpost = b[row + BuildingField.type] === BuildingType.Outpost;
     const kinds: number[] = [];
     const by = new Map<number | null, number[]>();
+    const comingBy = new Map<number | null, number[]>();
     let coming = 0;
     // An outpost's posted out fighting (攻擊 mode, R14-05: 「5 名出去打」), apart from those on their way in.
     let out = 0;
@@ -2412,22 +2415,47 @@ export class Game implements GestureHost {
       if (u[o + UnitField.owner] !== view.me || u[o + UnitField.orderTarget] !== building) continue;
       const order = u[o + UnitField.order];
       if (outpost ? !isPosted(order) : !isHiding(order)) continue;
+      const id = u[o + UnitField.id];
+      const g = this.army.groupOf(id);
       if (u[o + UnitField.action] !== Action.Garrisoned) {
         if (outpost && u[o + UnitField.action] === Action.Attack) out++;
-        else coming++;
+        else {
+          coming++;
+          if (!outpost) comingBy.set(g, [...(comingBy.get(g) ?? []), id]);
+        }
         continue;
       }
-      const id = u[o + UnitField.id];
       kinds.push(u[o + UnitField.type]);
-      const g = this.army.groupOf(id);
       by.set(g, [...(by.get(g) ?? []), id]);
     }
-    return { kinds: seatOrder(kinds), coming, out, groups: [...by].map(([group, ids]) => ({ group, ids })).sort((x, y) => (x.group ?? 9) - (y.group ?? 9)) };
+    const groups = [...new Set([...by.keys(), ...comingBy.keys()])].map((group) => ({ group, ids: by.get(group) ?? [], coming: comingBy.get(group) ?? [] }));
+    return { kinds: seatOrder(kinds), coming, out, groups: groups.sort((x, y) => (x.group ?? 9) - (y.group ?? 9)) };
   }
 
-  /** 召回 on a building's panel (7a): these of a group come out, and walk back to it (army.ts). */
-  buildingRecall(building: number, ids: readonly number[]): void {
-    if (ids.length > 0) this.command({ c: "leave", building, u: [...ids] });
+  /**
+   * 召回 on a main city's or arrow tower's panel (7a): that group's there come out and walk back to it (army.ts), and
+   * those of it on their way in stop (the user 2026-12-01, A), those of a group walking back to it then (D-111).
+   * 沒編隊的 gives up the places kept for new soldiers too (they would come in as 沒編隊); a group's leaves them.
+   */
+  buildingRecall(building: number, group: number | null): void {
+    const g = this.buildingSeats(building).groups.find((x) => x.group === group);
+    if (g === undefined) return;
+    if (g.ids.length > 0) this.command({ c: "leave", building, u: [...g.ids] });
+    for (const cmd of stopComing(g.coming.map((id) => ({ id, type: this.view?.unitType(id) ?? -1 })))) this.command(cmd);
+    if (group === null && this.callSlots.drop(building) > 0) this.toast(CALL_WAIT_TEXT.gone);
+  }
+
+  /**
+   * 全部離開 on a main city's or arrow tower's panel: those inside come out (leave), those on their way in stop (the user
+   * 2026-12-01 chose A: 連路上的兵一起取消; leave alone let them walk in after it), the places kept for new soldiers are
+   * given up (D-138 B). With none inside (leave would be refused), the others all the same.
+   */
+  buildingLeaveAll(building: number): void {
+    const seats = this.buildingSeats(building);
+    if (seats.groups.some((g) => g.ids.length > 0)) this.command({ c: "leave", building });
+    else if (this.callSlots.drop(building) > 0) this.toast(CALL_WAIT_TEXT.gone);
+    const coming = seats.groups.flatMap((g) => g.coming);
+    for (const cmd of stopComing(coming.map((id) => ({ id, type: this.view?.unitType(id) ?? -1 })))) this.command(cmd);
   }
 
   /**
