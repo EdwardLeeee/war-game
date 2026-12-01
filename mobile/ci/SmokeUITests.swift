@@ -342,11 +342,40 @@ final class SmokeUITests: XCTestCase {
         return (press, pressed)
     }
 
+    /// The kept game's tick as last seen at or after `since` in a diag line's logs (mobile-diag's
+    /// "start <tick> <t>", the kept tick when it began watching or the page opened, and "saved
+    /// <tick> <t>", each change): what the game goes on from. And the first "saved" then.
+    private func kept(_ label: String, since: Int64) -> (tick: Int, at: Int64, firstSaved: Int64?)? {
+        var last: (tick: Int, at: Int64)?
+        var firstSaved: Int64?
+        for s in label.components(separatedBy: "\"") {
+            let p = s.split(separator: " ").map(String.init)
+            guard p.count == 3, p[0] == "start" || p[0] == "saved", let tick = Int(p[1]), let t = Int64(p[2]), t >= since else { continue }
+            if last == nil || t >= last!.at { last = (tick, t) }
+            if p[0] == "saved" && (firstSaved == nil || t < firstSaved!) { firstSaved = t }
+        }
+        guard let last else { return nil }
+        return (tick: last.tick, at: last.at, firstSaved: firstSaved)
+    }
+
     /// The leave checks (ceo 2026-11-30) for a trip away or a kill: app-away came within 10 s of
-    /// the Home press; and the game time `now` (back, or gone on with) is within 1 s of the HUD's
-    /// game time at the first leave (app-away, or hidden / pagehide when one came first). Not the
-    /// test's reading before Home: the simulator's press can take seconds to reach the app (run
-    /// 46427077216, kill 3). Logs, adds findings; returns app-away's delay in ms.
+    /// the Home press, and three game times agree: L, the HUD's at the first leave (app-away, or
+    /// hidden / pagehide when one came first; not the test's reading before Home: the simulator's
+    /// press can take seconds to reach the app, run 46427077216, kill 3); S, the kept game's
+    /// (its tick ÷ 20, kept()); R, `now` (back, or gone on with).
+    /// By direction (ceo 2026-12-01), not one tolerance for all: run 46563868824's main test had
+    /// L 78 s, S 82.55 s saved 1.4 s after app-away, R 82 s, on a slow 7 GB runner: the game went
+    /// on from where it was kept, and the HUD read at the leave was behind the game (or the game
+    /// ran on a few steps before its pause took hold). So:
+    /// - |R − S| > 1 s: a finding; the game ran while away, or did not go on from what was kept.
+    /// - S < L − 1 s: a finding; what was kept is older than what the player saw (the save at
+    ///   leaving missed or was late, and the 30 s save is what is left).
+    /// - S > L + 10 s: a finding; more than a HUD behind can explain.
+    /// - S > L + 1 s: a WARNING only, with L, S, R, app-away's and the save's delays and the
+    ///   runner's memory then (smoke.sh, by "(at <ms>)"): the game ahead of the HUD; the player
+    ///   goes on from the right place.
+    /// The save's delay after the leave is logged, not judged; the kill 1 s after Home says it.
+    /// Logs, adds findings; returns app-away's delay in ms.
     @discardableResult
     private func checkLeave(_ tag: String, _ label: String, press: Int64, pressed: Int64, now: Int) -> Int64? {
         let away = times("app-away", label).first(where: { $0 >= press - 2000 })
@@ -355,14 +384,29 @@ final class SmokeUITests: XCTestCase {
         // itself takes is the simulator's; it is logged, and a slow one is a warning).
         let shown = away.map { "+\($0 - press) ms (+\($0 - pressed) ms after the call came back)" } ?? "none"
         if away == nil || away! - pressed > 10_000 { findings.append("\(tag): no app-away within 10 s of the Home press (\(shown))") }
-        guard let lead = firstLeave(label, since: press - 2000) else {
+        guard let lead = firstLeave(label, since: press - 2000), let l = lead.clock else {
             findings.append("\(tag): no game time at app-away, hidden or pagehide")
             log("\(tag): app-away \(shown); no leave with a game time")
             return delay
         }
-        let c = lead.clock ?? -1
-        log("\(tag): app-away \(shown); first leave \(lead.event) +\(lead.at - press) ms at game \(c) s; now \(now) s (\(now - c) s)")
-        if lead.clock == nil || abs(now - c) > 1 { findings.append("\(tag): game \(now) s, \(lead.event) at game \(c) s") }
+        let k = kept(label, since: lead.at)
+        let s = k.map { $0.tick / 20 }
+        let savedAfter = k?.firstSaved.map { "saved +\($0 - lead.at) ms after the leave" } ?? "no save seen after the leave, kept as found"
+        let keptShown = k.map { "kept game \($0.tick / 20) s (tick \($0.tick); \(savedAfter))" } ?? "no kept game seen"
+        log("\(tag): app-away \(shown); first leave \(lead.event) +\(lead.at - press) ms at game \(l) s; now \(now) s (\(now - l) s); \(keptShown)")
+        guard let s else {
+            findings.append("\(tag): no kept game seen after the leave (game \(now) s, \(lead.event) at game \(l) s)")
+            return delay
+        }
+        let all = "\(lead.event) at game \(l) s, kept \(s) s, now \(now) s"
+        if abs(now - s) > 1 { findings.append("\(tag): went on at game \(now) s, the kept game is at \(s) s (\(all))") }
+        if s < l - 1 {
+            findings.append("\(tag): the kept game (\(s) s) is older than the game at the leave (\(l) s) (\(all))")
+        } else if s > l + 10 {
+            findings.append("\(tag): the kept game (\(s) s) is more than 10 s ahead of the HUD at the leave (\(l) s) (\(all))")
+        } else if s > l + 1 {
+            log("WARNING: \(tag): the kept game \(s) s is ahead of the HUD at the leave, \(l) s (now \(now) s; app-away \(shown); \(savedAfter)) (at \(lead.at))")
+        }
         return delay
     }
 
