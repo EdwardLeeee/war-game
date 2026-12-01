@@ -67,14 +67,23 @@ mem() {
 echo "SMOKE memory before the tests: $(mem)"
 
 start=$SECONDS
+# The Swift packages from ci/packages.sh's folder (Capacitor's frameworks, fetched with retries).
 xcodebuild test -project "${project}" -scheme AppSmoke -configuration Debug \
     -destination "id=${udid}" -derivedDataPath "${dd}" -resultBundlePath "${result}" \
+    -clonedSourcePackagesDirPath "${RUNNER_TEMP:-/tmp}/spm" \
     -parallel-testing-enabled NO -skip-testing:AppUITests/SmokeUITests/testViewFacts \
     -skip-testing:AppUITests/SmokeUITests/testViewFactsSafari -skip-testing:AppUITests/SmokeUITests/testStableButtons \
     -skip-testing:AppUITests/SmokeUITests/testBackgroundTrips >"${out}/xcodebuild.log" 2>&1
 status=$?
 echo "xcodebuild test: exit ${status} after $((SECONDS - start)) s (build and test)"
 grep -E '^SMOKE |error:|Test Case .*(passed|failed)|XCTAssert|\*\* TEST' "${out}/xcodebuild.log" | tail -n 80
+# No app built for the simulator: nothing after can run (ceo 2026-12-01: run 46638753664, its
+# packages not fetched, failed every test after in seconds for 10 minutes); stopped here.
+if [ ! -d "${dd}/Build/Products/Debug-iphonesimulator/App.app" ]; then
+    tail -n 40 "${out}/xcodebuild.log"
+    echo "::error::the app did not build for the simulator (xcodebuild exit ${status}); no test after it run"
+    exit 1
+fi
 grep -o 'SMOKE .*' "${out}/xcodebuild.log" >"${out}/smoke.txt" || true
 # The tests' "WARNING:" lines (a tap that never reached the page or never became a click, then one
 # that went on; a Home press over 5 s: ceo 2026-12-01) as the run's warnings, into warnings.txt too;
@@ -323,10 +332,38 @@ fi
 # got to its end not ok (a box moved, a tap missed, a wrong reaction) does not run again.
 # How many parts: the page's line says ("parts": N, from part 1's run; ceo 2026-12-01, so a page cut
 # finer needs no change here); none said: 4. mobile-diag.js has a link for parts 1 to 8.
+# WebGL lost in a part (the page's "gpuLost": the step, client #613; ceo 2026-12-01): the runner's,
+# so the part runs once more as one that did not get to its end, with the runner's memory when it
+# was lost (mobile-diag's "gpu-lost <ms>" against memory.txt); lost again, the part fails. Lost
+# with little in swap (under 256 MB): a WARNING too, with RAM and swap, as the app's own GPU memory
+# may be the cause, which a phone meets as well. "late" (taps that came a step late) runs nothing
+# again and fails nothing; its count goes in the summary.
 required=0
 [ -f "${here}/../../client/src/lab/stable-buttons.ts" ] && required=1
 parts=4
 summary=""
+ram_mb=$(($(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1048576))
+result_of() { grep -oE 'STABLE stable-buttons \{.*' "${out}/$1.txt" 2>/dev/null | tail -n 1; }
+field_of() { result_of "$1" | grep -oE "\"$2\":[0-9]+" | tail -n 1 | cut -d: -f2; }
+# The runner's memory when WebGL was lost in <label>'s run: "swap <M> MB, free <p>%", or "".
+gpu_mem() {
+    local at
+    at=$(grep -oE 'gpu-lost [0-9]{13}' "${out}/$1.txt" 2>/dev/null | tail -n 1 | cut -d' ' -f2)
+    [ -n "${at}" ] || return 0
+    awk -v t=$((at / 1000 + 10)) '$1 <= t { s = $2; sub(/M/, "", s); last = sprintf("swap %.0f MB, free %s", s, $3) } END { print last }' "${out}/memory.txt" 2>/dev/null
+}
+gpu_note() { # gpu_note <k> <label> <step>: the summary's words and, swap low, the WARNING
+    local m swapped w
+    m=$(gpu_mem "$2")
+    echo "SMOKE $2: WebGL lost at step $3 (the runner then: ${m:-no reading}); once more" >&2
+    swapped=$(printf '%s' "${m}" | sed -nE 's/^swap ([0-9]+) MB.*/\1/p')
+    if [ -n "${swapped}" ] && [ "${swapped}" -lt 256 ]; then
+        w="WARNING: 按鈕不動 part $1: WebGL lost at step $3 on a runner with memory to spare (RAM ${ram_mb} MB, ${m}): the app's own GPU memory? A phone may meet it too"
+        echo "::warning::${w}" >&2
+        echo "${w}" >>"${out}/warnings.txt"
+    fi
+    printf '第 %s 段 WebGL 掉了（第 %s 步；%s），重跑' "$1" "$3" "${m:-no reading}"
+}
 k=0
 while [ "${k}" -lt "${parts}" ]; do
     k=$((k + 1))
@@ -353,21 +390,35 @@ while [ "${k}" -lt "${parts}" ]; do
             note="${note} (the page has ${parts} parts)"
         fi
     fi
-    if [ "${code}" -ne 0 ] && ! grep -q 'STABLE stable-buttons {.*"done":true' "${out}/${label}.txt"; then
-        echo "SMOKE ${label}: did not get to its end (exit ${code}); once more"
+    lost=$(field_of "${label}" gpuLost)
+    if [ -n "${lost}" ] || { [ "${code}" -ne 0 ] && ! grep -q 'STABLE stable-buttons {.*"done":true' "${out}/${label}.txt"; }; then
+        if [ -n "${lost}" ]; then
+            note="${note}, $(gpu_note "${k}" "${label}" "${lost}")"
+        else
+            echo "SMOKE ${label}: did not get to its end (exit ${code}); once more"
+        fi
         [ "${short}" = 0 ] && ! time_up && relieve "part ${k} again"
         if time_up; then
             note="${note}, not run again (按鈕不動's ${stable_minutes} minutes were up)"
+            [ -n "${lost}" ] && code=1
         elif [ "${short}" = 1 ]; then
             note="${note}, not run again (the runner short of memory)"
+            [ -n "${lost}" ] && code=1
         else
             t=$SECONDS
             code=0
             stable_run "${label}-again" "mobile-stable-buttons-${k}" "${required}" "${k}" || code=$?
             note="${note}, ran again (第 ${k} 段重跑過): exit ${code} in $(minutes "${t}") min"
             label="${label}-again"
+            again=$(field_of "${label}" gpuLost)
+            if [ -n "${again}" ]; then
+                note="${note}, WebGL lost again at step ${again} ($(gpu_mem "${label}")): failed"
+                code=1
+            fi
         fi
     fi
+    late=$(field_of "${label}" late)
+    [ -n "${late}" ] && [ "${late}" -gt 0 ] && note="${note}, ${late} tap(s) came a step late"
     summary="${summary}${note}; "
     if [ "${code}" -ne 0 ]; then
         echo "::error::按鈕不動 (part ${k}): xcodebuild exit ${code}"
