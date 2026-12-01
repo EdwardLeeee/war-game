@@ -180,10 +180,15 @@ PY
 # result bundle, the screenshots), slow on a runner short of memory: one line then, not a stop (ceo
 # 2026-12-01; run 46544327523's part 3 had its result, then was stopped 2 minutes later). Still
 # quiet 600 s after it: stopped, so a hang there does not hold the job to its timeout and lose all.
+# Before the test's first line, 300 s: xcodebuild installing and launching the test runner, slower
+# just after the simulator's restart (run 46555926239: the self-check's runner not yet there at
+# 118 s, 7 GB, 0.3 GB in swap; part 1's first line 113 s after its start).
 watchdog() { # watchdog <label> <test> [seconds without a SMOKE line, 120] [result line]
-    local log="${out}/$1.log" note="${out}/$1-watchdog.txt" last=-1 n since=$SECONDS beat=$SECONDS quiet=${3:-120} result="${4:-}" told=0
+    local log="${out}/$1.log" note="${out}/$1-watchdog.txt" last=-1 n since=$SECONDS beat=$SECONDS quiet=${3:-120} result="${4:-}" told=0 limit
     while sleep 10; do
         n=$(grep -c 'SMOKE ' "${log}" 2>/dev/null || true)
+        limit=${quiet}
+        if [ "${n:-0}" = 0 ] && [ "${limit}" -lt 300 ]; then limit=300; fi
         if [ "${n}" != "${last}" ]; then
             last=${n}
             since=$SECONDS
@@ -196,8 +201,8 @@ watchdog() { # watchdog <label> <test> [seconds without a SMOKE line, 120] [resu
                 pkill -f "[x]codebuild test-without-building.*SmokeUITests/$2"
                 return
             fi
-        elif [ $((SECONDS - since)) -ge "${quiet}" ]; then
-            echo "SMOKE $1 watchdog: no SMOKE line for ${quiet} s (stuck in the page or in XCUITest); stopping the test. cpu: $(cpu) mem: $(mem)" | tee -a "${note}"
+        elif [ $((SECONDS - since)) -ge "${limit}" ]; then
+            echo "SMOKE $1 watchdog: no SMOKE line for ${limit} s (stuck in the page or in XCUITest$([ "${n:-0}" = 0 ] && echo ", or the test runner never started")); stopping the test. cpu: $(cpu) mem: $(mem)" | tee -a "${note}"
             xcrun simctl io "${udid}" screenshot "${out}/screenshots/$1-stuck.png" >/dev/null 2>&1
             pkill -f "[x]codebuild test-without-building.*SmokeUITests/$2"
             return
