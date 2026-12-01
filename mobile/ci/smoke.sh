@@ -92,12 +92,34 @@ fi
 # screenshots) into the log, and a copy with screenshots only, for the "shot" variants.
 xctr_video=$(ls "${dd}"/Build/Products/*.xctestrun 2>/dev/null | head -n 1)
 xctr_shot="${xctr_video%.xctestrun}-shot.xctestrun"
-echo "SPIKE xctestrun: ${xctr_video}"
-plutil -extract TestConfigurations.0.TestTargets.0 json -o - "${xctr_video}" 2>&1 |
-    python3 -c 'import json, sys; d = json.load(sys.stdin); print("SPIKE test target keys:", sorted(d)); print("SPIKE capture-ish:", {k: v for k, v in d.items() if any(w in k.lower() for w in ("capture", "screen", "record", "attachment", "lifetime"))})' 2>&1
-cp "${xctr_video}" "${xctr_shot}"
-plutil -replace TestConfigurations.0.TestTargets.0.PreferredScreenCaptureFormat -string screenshots "${xctr_shot}" &&
-    echo "SPIKE shot copy: $(plutil -extract TestConfigurations.0.TestTargets.0.PreferredScreenCaptureFormat raw -o - "${xctr_shot}" 2>&1)"
+echo "SPIKE xctestrun: ${xctr_video}; Xcode $(xcodebuild -version 2>/dev/null | tr '\n' ' ')"
+# SPIKE 3: the whole file as Xcode wrote it (plutil -p: binary values shown as sizes), then the
+# copy made with plistlib: every test target (the new format's TestConfigurations → TestTargets,
+# or the old one's top-level targets) gets PreferredScreenCaptureFormat = screenshots and
+# SystemAttachmentLifetime = keepNever; printed back to show it took.
+plutil -p "${xctr_video}" 2>&1 | head -n 150 | sed 's/^/SPIKE xctestrun| /'
+python3 -I - "${xctr_video}" "${xctr_shot}" <<'PY'
+import plistlib, sys
+src, dst = sys.argv[1], sys.argv[2]
+with open(src, "rb") as f:
+    d = plistlib.load(f)
+targets = [t for c in d.get("TestConfigurations", []) for t in c.get("TestTargets", [])]
+if not targets:
+    targets = [v for k, v in d.items() if isinstance(v, dict) and "TestBundlePath" in v]
+print(f"SPIKE xctestrun format {d.get('__xctestrun_metadata__', {}).get('FormatVersion')}, {len(targets)} test target(s)")
+for t in targets:
+    print("SPIKE before:", {k: t.get(k) for k in ("PreferredScreenCaptureFormat", "SystemAttachmentLifetime", "UserAttachmentLifetime")})
+    t["PreferredScreenCaptureFormat"] = "screenshots"
+    t["SystemAttachmentLifetime"] = "keepNever"
+with open(dst, "wb") as f:
+    plistlib.dump(d, f, fmt=plistlib.FMT_XML)
+with open(dst, "rb") as f:
+    e = plistlib.load(f)
+again = [t for c in e.get("TestConfigurations", []) for t in c.get("TestTargets", [])] or [v for k, v in e.items() if isinstance(v, dict) and "TestBundlePath" in v]
+for t in again:
+    print("SPIKE shot copy:", {k: t.get(k) for k in ("PreferredScreenCaptureFormat", "SystemAttachmentLifetime", "UserAttachmentLifetime")})
+PY
+plutil -lint "${xctr_shot}" | sed 's/^/SPIKE /'
 grep -E '^SMOKE |error:|Test Case .*(passed|failed)|XCTAssert|\*\* TEST' "${out}/xcodebuild.log" | tail -n 80
 grep -o 'SMOKE .*' "${out}/xcodebuild.log" >"${out}/smoke.txt" || true
 # The tests' "WARNING:" lines (a tap that never reached the page or never became a click, then one
@@ -364,14 +386,20 @@ spike_bg() { # spike_bg <label> <美術: off|default> <(b): 1|0> <capture: video
     xcrun simctl terminate "${udid}" com.edwardleeee.wargame >/dev/null 2>&1 || true
     echo "SPIKE $1: exit ${code} in $(minutes "${t}") min; $(peak "${t0}"); $(videos "$1"); $(grep -E 'SPIKE art|done' "${out}/$1.txt" | tr '\n' ' ' | cut -c1-200)" | tee -a "${out}/spike.txt"
 }
-# SPIKE 2 (ceo 2026-12-01): (b)+(d) against neither, twice in turn; and screenshots only (no video).
-spike_part st-shot mobile-stable-buttons-1 0 shot
-spike_part st-b mobile-stable-buttons-1 1 video
-spike_bg bg-bd off 1 video
-spike_bg bg-shot default 0 shot
-spike_bg bg-base default 0 video
-spike_bg bg-bd2 off 1 video
-spike_bg bg-base2 default 0 video
+# SPIKE 3 (ceo 2026-12-01): screenshots only (no recording) against as built, twice in turn, for
+# 按鈕不動 part 1 and the background save; nothing else changed (美術 default, no (b)).
+if grep -q "screenshots" "${xctr_shot}" 2>/dev/null; then
+    spike_part st-shot mobile-stable-buttons-1 0 shot
+    spike_part st-base mobile-stable-buttons-1 0 video
+    spike_part st-shot2 mobile-stable-buttons-1 0 shot
+    spike_part st-base2 mobile-stable-buttons-1 0 video
+    spike_bg bg-shot default 0 shot
+    spike_bg bg-base default 0 video
+    spike_bg bg-shot2 default 0 shot
+    spike_bg bg-base2 default 0 video
+else
+    echo "SPIKE no screenshots-only copy: nothing measured" | tee -a "${out}/spike.txt"
+fi
 echo "SPIKE summary:"
 cat "${out}/spike.txt"
 [ -n "${GITHUB_STEP_SUMMARY:-}" ] && { echo '```'; cat "${out}/spike.txt"; echo '```'; } >>"${GITHUB_STEP_SUMMARY}"
