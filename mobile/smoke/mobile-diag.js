@@ -6,13 +6,14 @@
 //
 // The background save (D-083: the page keeps the game on visibilitychange / pagehide): what happened
 // after the page went away is kept in localStorage and shown by the next page as "prev":
-//   "app-away 0" / "hidden 1500" / "pagehide 3"   the event, ms after the first one ("app-away":
-//                                  the app's, SceneDelegate; "pause": Capacitor's)
-//   "saved 2615 850"               the kept game's tick (IndexedDB) changed, at that ms
-//   "alive 4000"                   the page still ran then (written every 500 ms for 20 s)
+//   "app-away <t>" / "hidden <t>"  the event, at Date.now() (the full list is further down)
+//   "saved 2615 <t>"               the kept game's tick (IndexedDB) changed, then
+//   "alive <t>"                    the page still ran then (written every 500 ms for 20 s)
 // and "saved" is the kept game's tick as this page finds it.
 (() => {
   const LOG = "mobile-diag-log";
+  /** 美術 for the next game (client/src/art/pref.ts's ART_KEY): "off" loads no atlases (units', buildings', ground's). */
+  const ART = "war-game.proto.art";
   const d = {
     errors: 0,
     first: "",
@@ -26,6 +27,8 @@
     native: null,
     /** The kept game's tick (繼續上一局's IndexedDB), null: none. */
     saved: null,
+    /** localStorage's war-game.proto.art, 美術 for the next game (client): null none (3 倍), "off"… */
+    art: null,
     /** What the page before did after it went away. */
     prev: [],
     /** What this page did since it last went away (read again each second). */
@@ -97,57 +100,105 @@
       };
     });
 
-  let away = null;
+  // The background save (#590's app-away, #596; ceo 2026-11-30): every event of every trip away,
+  // each with Date.now() (the simulator shares the Mac's clock with the XCUITest):
+  //   "app-away <t>"      the app's willResignActive event (SceneDelegate, #590)
+//   "clock <event> <s> <t>"   the HUD's game time in seconds as app-away, hidden or pagehide came
+//   "tap <type> <label> <t>"  a pointerdown, pointerup, pointercancel or click while 繼續 is on screen
+  //   "pause <t>" / "resume <t>"   Capacitor's (scene didEnterBackground / willEnterForeground)
+  //   "hidden <t>" / "visible <t>" / "pagehide <t>" / "blur <t>" / "focus <t>"
+  //   "start <tick> <t>", "saved <tick> <t>"   the kept game's tick, watched for 20 s from a leave
+  //   "alive <t>"         the last time the page ran within those 20 s (one line, overwritten)
   const record = (line) => {
     try {
       const log = JSON.parse(localStorage.getItem(LOG) ?? "[]");
       log.push(line);
-      localStorage.setItem(LOG, JSON.stringify(log.slice(-40)));
+      localStorage.setItem(LOG, JSON.stringify(log.slice(-120)));
     } catch {
       // nothing to do: the log is only the test's
     }
   };
-  const since = () => (away === null ? 0 : Math.round(performance.now() - away));
+  let trip = 0;
+  let watching = false;
   const leaving = async (what) => {
-    const first = away === null;
-    if (first) away = performance.now();
-    record(`${what} ${since()}`);
-    if (!first) return;
-    // Watch the save land, and how long the page keeps running, for 20 s.
+    record(`${what} ${Date.now()}`);
+    if (watching) return;
+    watching = true;
+    const mine = ++trip;
+    // Watch the save land, and how long the page keeps running, for 20 s (or until it is back).
     let last = await savedTick();
-    record(`start ${last} ${since()}`);
+    record(`start ${last} ${Date.now()}`);
     let lastAlive = 0;
-    const end = away + 20000;
-    while (performance.now() < end) {
+    const end = Date.now() + 20000;
+    while (Date.now() < end && trip === mine && watching) {
       await new Promise((r) => setTimeout(r, 250));
       const now = await savedTick();
       if (now !== last) {
         last = now;
-        record(`saved ${now} ${since()}`);
+        record(`saved ${now} ${Date.now()}`);
       }
-      if (since() - lastAlive >= 500) {
-        lastAlive = since();
-        // One "alive" line, overwritten: the last time the page ran.
+      if (Date.now() - lastAlive >= 500) {
+        lastAlive = Date.now();
         try {
           const log = JSON.parse(localStorage.getItem(LOG) ?? "[]").filter((l) => !String(l).startsWith("alive "));
           log.push(`alive ${lastAlive}`);
-          localStorage.setItem(LOG, JSON.stringify(log.slice(-40)));
+          localStorage.setItem(LOG, JSON.stringify(log.slice(-120)));
         } catch {
           // as above
         }
       }
     }
   };
+  const back = (what) => {
+    record(`${what} ${Date.now()}`);
+    watching = false;
+  };
+  /** The HUD's game time (m:ss, the largest shown) in seconds; null: none on the page. */
+  const hudSeconds = () => {
+    let best = null;
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n !== null; n = walk.nextNode()) {
+      const m = /^\s*(\d+):(\d{2})\s*$/.exec(n.nodeValue ?? "");
+      if (m) best = Math.max(best ?? 0, Number(m[1]) * 60 + Number(m[2]));
+    }
+    return best;
+  };
+  // "clock <event> <s> <t>": the game time on the HUD as each of app-away, hidden and pagehide came
+  // (ceo 2026-11-30: the save is checked against the first of them, not against the test's
+  // reading before it pressed Home: the simulator's Home press can take seconds to reach the app,
+  // run 46427077216's kill 3).
+  const leave = (what) => {
+    void leaving(what);
+    record(`clock ${what} ${hudSeconds()} ${Date.now()}`);
+  };
+  document.addEventListener("app-away", () => leave("app-away"));
+  // "tap <type> <label> <t>": pointerdown and click on the page while a 繼續 is on screen (ceo
+  // 2026-12-01: run 46433051004's main smoke test tapped 繼續 and the game stayed paused: did the
+  // page get that tap?). <label>: the button's (or link's) aria-label or text, spaces taken out;
+  // the element's tag when it is not in one.
+  const resumeShown = () => [...document.querySelectorAll("button")].some((b) => (b.textContent ?? "").includes("繼續") && b.getClientRects().length > 0);
+  const tapLabel = (target) => {
+    if (!(target instanceof Element)) return "?";
+    const e = target.closest("button,[role=button],a") ?? target;
+    return ((e.getAttribute("aria-label") ?? e.textContent ?? "").replace(/\s+/g, "") || e.tagName).slice(0, 16);
+  };
+  // pointerup and pointercancel too (ceo 2026-12-01: release run 46522137398 had pointerdowns on
+  // 繼續 that never became a click).
+  for (const type of ["pointerdown", "pointerup", "pointercancel", "click"]) {
+    addEventListener(type, (e) => {
+      if (resumeShown()) record(`tap ${type} ${tapLabel(e.target)} ${Date.now()}`);
+    }, true);
+  }
+  document.addEventListener("pause", () => void leaving("pause"));
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") void leaving("hidden");
-    else record(`visible ${since()}`);
+    if (document.visibilityState === "hidden") leave("hidden");
+    else back("visible");
   });
-  addEventListener("pagehide", () => void leaving("pagehide"));
-  // The app's own signal (SceneDelegate.sceneWillResignActive), and Capacitor's at didEnterBackground.
-  document.addEventListener("app-away", () => void leaving("app-away"));
-  document.addEventListener("pause", () => record(`pause ${since()}`));
-  document.addEventListener("freeze", () => record(`freeze ${since()}`));
-  document.addEventListener("resume", () => record(`resume ${since()}`));
+  addEventListener("pagehide", () => leave("pagehide"));
+  addEventListener("blur", () => record(`blur ${Date.now()}`));
+  addEventListener("focus", () => record(`focus ${Date.now()}`));
+  document.addEventListener("freeze", () => record(`freeze ${Date.now()}`));
+  document.addEventListener("resume", () => back("resume"));
 
   const box = document.createElement("div");
   box.id = "mobile-diag";
@@ -163,11 +214,16 @@
   };
   const show = () => {
     try {
-      d.now = JSON.parse(localStorage.getItem(LOG) ?? "[]").slice(-12);
+      d.now = JSON.parse(localStorage.getItem(LOG) ?? "[]").slice(-32);
     } catch {
       d.now = ["unreadable"];
     }
     d.native = typeof window.Capacitor?.isNativePlatform === "function" ? window.Capacitor.isNativePlatform() : null;
+    try {
+      d.art = localStorage.getItem(ART);
+    } catch {
+      d.art = "unreadable";
+    }
     put(box, `mobile-diag ${JSON.stringify(d)}`);
   };
   // The web view's screen, measured (client 2026-11-27: the app's numbers for its own tests, not
@@ -285,6 +341,140 @@
       next();
     }, 500);
   };
+  // The gestures' stand-in (stable=gestures; ceo 2026-12-01: the 走一遍 page will ask for more than
+  // taps): the same line as client's 按鈕不動 page, with next.how (SmokeUITests.Next's rules), over
+  // a surface that takes every pointer. Each gesture is judged by the game's own lines (client/src/
+  // tuning.ts and input/gestures.ts, client 2026-12-01): a tap under LONG_PRESS_MS 350 and within
+  // TAP_SLOP_PX 10; two taps let go within DOUBLE_TAP_MS 300 and DOUBLE_TAP_SLOP_PX 30; a long press
+  // held over 350 and within 10; a drag moved over 10, its hold under 350 (the camera's) or over it
+  // (a box); a pinch, two fingers at once, their distance the asked way. Each one's press times
+  // and moves are kept in "got", to set against those lines.
+  const fakeGestures = () => {
+    const line = document.createElement("div");
+    line.style.cssText =
+      "position:fixed;left:2px;bottom:40px;z-index:2147483647;pointer-events:none;font:9px/1.2 monospace;color:#fff;background:rgba(0,0,0,.55);padding:1px 3px;max-width:70vw";
+    const surface = document.createElement("div");
+    surface.style.cssText = "position:fixed;inset:0;z-index:2147483646;touch-action:none;background:rgba(40,60,90,.25)";
+    document.body.append(surface, line);
+    const cx = Math.round(innerWidth / 2);
+    const cy = Math.round(innerHeight / 2);
+    const asks = [
+      { id: "tap", how: "tap", x: 320, y: 180 },
+      { id: "double", how: "double", x: 480, y: 180 },
+      { id: "long", how: "long", x: 640, y: 180, hold: 600 },
+      { id: "drag", how: "drag", x: 250, y: 300, x2: 650, y2: 320, hold: 0, ms: 300 },
+      { id: "box", how: "drag", x: 300, y: 150, x2: 560, y2: 330, hold: 600, ms: 300 },
+      { id: "pinch-out", how: "pinch", x: cx, y: cy, scale: 2, ms: 500 },
+      { id: "pinch-in", how: "pinch", x: cx, y: cy, scale: 0.5, ms: 500 },
+    ];
+    const s = { step: 0, total: asks.length, next: null, miss: 0, misses: [], got: [], done: false, ok: false };
+    let seq = 0;
+    let presses = [];
+    const live = new Map();
+    let quiet = 0;
+    const publish = () => put(line, `stable-buttons ${JSON.stringify(s)}`);
+    const next = () => {
+      presses = [];
+      if (s.step >= asks.length) {
+        s.next = null;
+        s.done = true;
+        s.ok = s.miss === 0;
+      } else {
+        seq += 1;
+        s.next = { ...asks[s.step], seq };
+      }
+      publish();
+    };
+    const near = (ax, ay, bx, by, px) => Math.hypot(ax - bx, ay - by) <= px;
+    const ms = (p) => Math.round(p.t - p.t0);
+    const judge = (a, ps) => {
+      const one = ps[0];
+      const got = {
+        id: a.id,
+        presses: ps.map((p) => ({ ms: ms(p), moved: Math.round(p.moved), held: p.firstMove === null ? null : Math.round(p.firstMove - p.t0), from: [Math.round(p.x0), Math.round(p.y0)], to: [Math.round(p.x), Math.round(p.y)], up: p.up })),
+      };
+      const why = [];
+      const atOnce = ps.length === 0 ? 0 : Math.max(...ps.map((p) => ps.filter((q) => q.t0 <= p.t0 && q.t >= p.t0).length));
+      if (ps.length === 0) why.push("nothing came");
+      else if (a.how === "tap") {
+        if (ps.length !== 1) why.push(`${ps.length} presses`);
+        else if (!(ms(one) < 350 && one.moved <= 10 && near(one.x0, one.y0, a.x, a.y, 20))) why.push("not a tap");
+      } else if (a.how === "double") {
+        if (ps.length !== 2) why.push(`${ps.length} presses`);
+        else {
+          got.apart = Math.round(ps[1].t - ps[0].t);
+          if (!ps.every((p) => ms(p) < 350 && p.moved <= 10 && near(p.x0, p.y0, a.x, a.y, 20))) why.push("a press not a tap");
+          if (got.apart > 300 || !near(ps[0].x, ps[0].y, ps[1].x, ps[1].y, 30)) why.push(`let go ${got.apart} ms apart`);
+        }
+      } else if (a.how === "long") {
+        if (ps.length !== 1) why.push(`${ps.length} presses`);
+        else if (!(ms(one) > 350 && one.moved <= 10 && near(one.x0, one.y0, a.x, a.y, 20))) why.push("not a long press");
+      } else if (a.how === "drag") {
+        if (ps.length !== 1) why.push(`${ps.length} presses`);
+        else {
+          if (!(one.moved > 10 && near(one.x0, one.y0, a.x, a.y, 20) && near(one.x, one.y, a.x2, a.y2, 20))) why.push("not from and to the asked places");
+          const held = one.firstMove === null ? ms(one) : one.firstMove - one.t0;
+          if ((a.hold ?? 0) > 350 ? held <= 350 : held >= 350) why.push(`held ${Math.round(held)} ms before moving`);
+        }
+      } else if (a.how === "pinch") {
+        if (ps.length !== 2 || atOnce < 2) why.push(`${ps.length} presses, ${atOnce} at once`);
+        else {
+          const d0 = Math.hypot(ps[0].x0 - ps[1].x0, ps[0].y0 - ps[1].y0);
+          const d1 = Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y);
+          got.ratio = Math.round((d1 / Math.max(d0, 1)) * 100) / 100;
+          got.centre = [Math.round((ps[0].x0 + ps[1].x0) / 2), Math.round((ps[0].y0 + ps[1].y0) / 2)];
+          if (a.scale > 1 ? got.ratio < 1.2 : got.ratio > 0.83) why.push(`fingers ${got.ratio}× apart`);
+        }
+      }
+      got.ok = why.length === 0;
+      if (!got.ok) {
+        s.miss += 1;
+        s.misses.push(`${a.id}: ${why.join(", ")}`);
+      }
+      s.got.push(got);
+    };
+    const finish = () => {
+      judge(asks[s.step], presses);
+      s.step += 1;
+      s.next = null;
+      publish();
+      setTimeout(next, 1000);
+    };
+    surface.addEventListener("pointerdown", (e) => {
+      if (s.next === null) return;
+      const p = { x0: e.clientX, y0: e.clientY, t0: e.timeStamp, x: e.clientX, y: e.clientY, t: e.timeStamp, up: false, moved: 0, firstMove: null };
+      live.set(e.pointerId, p);
+      presses.push(p);
+      clearTimeout(quiet);
+    });
+    surface.addEventListener("pointermove", (e) => {
+      const p = live.get(e.pointerId);
+      if (p === undefined) return;
+      p.x = e.clientX;
+      p.y = e.clientY;
+      p.t = e.timeStamp;
+      p.moved = Math.max(p.moved, Math.hypot(p.x - p.x0, p.y - p.y0));
+      if (p.firstMove === null && p.moved > 10) p.firstMove = e.timeStamp;
+    });
+    const up = (e) => {
+      const p = live.get(e.pointerId);
+      if (p === undefined) return;
+      p.x = e.clientX;
+      p.y = e.clientY;
+      p.t = e.timeStamp;
+      p.up = e.type === "pointerup";
+      live.delete(e.pointerId);
+      if (live.size > 0 || s.next === null) return;
+      // All fingers off: 700 ms more without a press and the gesture is over (a double tap's second
+      // press comes well within it).
+      clearTimeout(quiet);
+      quiet = setTimeout(finish, 700);
+    };
+    surface.addEventListener("pointerup", up);
+    surface.addEventListener("pointercancel", up);
+    publish();
+    setTimeout(next, 1500);
+  };
   const start = () => {
     // The way into client's 按鈕不動 page (client/src/lab/stable-buttons.ts; ceo 2026-11-27) for
     // SmokeUITests.testStableButtons, which cannot type a URL into the web view: a small link at the
@@ -295,11 +485,32 @@
       ["mobile-stable-buttons", "./?test=1&mock=1&stable=1", 2],
       ["mobile-stable-fake", "./?test=1&mock=1&stable=fake", 34],
       ...[1, 2, 3, 4].map((k) => [`mobile-stable-buttons-${k}`, `./?test=1&mock=1&stable=1&part=${k}`, 34 + 32 * k]),
+      // 美術 off for the next game, and back to the default (ceo 2026-12-01: the background save
+      // has no use for the art, and on a 7 GB runner it ran short of memory; client: the key is
+      // read when a game starts, and the game and its save are the same either way).
+      // SmokeUITests.testBackgroundTrips turns it off before its game and clears it at its end,
+      // checked by "art" on the diag line.
+      ["mobile-art-off", "#art-off", 194],
+      ["mobile-art-default", "#art-default", 226],
+      // The gestures' stand-in (fakeGestures above), checked by smoke.sh like stable=fake.
+      ["mobile-stable-gestures", "./?test=1&mock=1&stable=gestures", 258],
     ].map(([name, href, top]) => {
       const a = document.createElement("a");
       a.id = a.textContent = name;
       a.href = href;
       a.style.cssText = `position:fixed;right:70px;top:${top}px;z-index:2147483647;font:11px/1.6 monospace;color:#fff;background:rgba(0,0,0,.7);padding:4px 8px`;
+      if (name.startsWith("mobile-art-")) {
+        a.addEventListener("click", (e) => {
+          e.preventDefault();
+          try {
+            if (name === "mobile-art-off") localStorage.setItem(ART, "off");
+            else localStorage.removeItem(ART);
+          } catch {
+            // Left as it was: "art" on the diag line says so.
+          }
+          show();
+        });
+      }
       return a;
     });
     const showLink = () => {
@@ -310,6 +521,7 @@
     showLink();
     document.body.append(box, view, probes, ...links);
     if (new URLSearchParams(location.search).get("stable") === "fake") fakeStable();
+    if (new URLSearchParams(location.search).get("stable") === "gestures") fakeGestures();
     show();
     put(view, `mobile-view ${JSON.stringify(facts())}`);
     setInterval(() => {

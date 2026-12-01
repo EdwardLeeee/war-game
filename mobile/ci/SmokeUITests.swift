@@ -65,6 +65,9 @@ final class SmokeUITests: XCTestCase {
     /// to throw (the test fails with it; the screenshots so far stay in the result).
     private func stop(_ why: String) -> Stopped {
         shot("failed")
+        // The findings so far too: a test stopped midway never gets to its end, where they are
+        // printed (ceo 2026-12-01: run 46482934142 stopped on the game time and hid them).
+        for f in findings { log("FINDING: \(f)") }
         log("FAILED: \(why)")
         print(app.debugDescription)
         return Stopped(description: why)
@@ -76,17 +79,19 @@ final class SmokeUITests: XCTestCase {
     }
 
     /// smoke/mobile-diag.js's line: page errors since the page opened, and the web view's facts.
-    private func checkDiag(_ when: String) {
+    @discardableResult
+    private func checkDiag(_ when: String) -> String {
         let e = first(.staticText, "label BEGINSWITH %@", "mobile-diag ")
         guard e.waitForExistence(timeout: 10) else {
             findings.append("mobile-diag not found \(when)")
             log("diag \(when): not found")
-            return
+            return ""
         }
         // Read once: each read is a new query of a line the page rewrites.
         let label = e.label
         log("diag \(when): \(label)")
         if !label.contains("\"errors\":0") { findings.append("page errors \(when): \(label)") }
+        return label
     }
 
     /// The game time the HUD shows (m:ss) in seconds; nil when none is on screen.
@@ -161,7 +166,24 @@ final class SmokeUITests: XCTestCase {
         /// The part the page runs (?part=k), nil: a page without parts, which runs everything.
         let part: Int?
         /// seq: one more for every tap the page asks for (the same place may be asked twice in a row).
-        let next: (id: String, x: Double, y: Double, times: Int, gap: Int, seq: Int?)?
+        let next: Next?
+    }
+
+    /// What the page asks for next (client and mobile, 2026-12-01): where (CSS px, this window's
+    /// points), and how. how: "tap" (none given: the same), `times` taps `gap` ms apart; "double",
+    /// the system's double tap; "long", held `hold` ms (600); "drag" from x,y to x2,y2, held `hold`
+    /// ms first (0; over 350 is the game's 框選), moving for `ms` (300), held `end` ms at the end (0);
+    /// "pinch", two fingers to `scale` (over 1 apart, under 1 together) in `ms` (500), at the web
+    /// view's centre (XCUITest pinches an element, not a point: x,y are not used).
+    private struct Next {
+        let id: String
+        let x: Double, y: Double
+        let times: Int, gap: Int
+        let seq: Int?
+        let how: String
+        let hold: Int, ms: Int, end: Int
+        let x2: Double, y2: Double
+        let scale: Double
     }
 
     private func stable(_ label: String) -> Stable? {
@@ -169,14 +191,50 @@ final class SmokeUITests: XCTestCase {
               let o = (try? JSONSerialization.jsonObject(with: Data(label[i...].utf8))) as? [String: Any]
         else { return nil }
         let num = { (v: Any?) in (v as? NSNumber)?.doubleValue }
-        var next: (id: String, x: Double, y: Double, times: Int, gap: Int, seq: Int?)?
+        var next: Next?
         if let n = o["next"] as? [String: Any], let x = num(n["x"]), let y = num(n["y"]) {
-            next = (n["id"] as? String ?? "?", x, y, Int(num(n["times"]) ?? 1), Int(num(n["gap"]) ?? 150),
-                    num(n["seq"]).map { Int($0) })
+            let how = n["how"] as? String ?? "tap"
+            next = Next(id: n["id"] as? String ?? "?", x: x, y: y, times: Int(num(n["times"]) ?? 1),
+                        gap: Int(num(n["gap"]) ?? 150), seq: num(n["seq"]).map { Int($0) }, how: how,
+                        hold: Int(num(n["hold"]) ?? (how == "long" ? 600 : 0)), ms: Int(num(n["ms"]) ?? (how == "pinch" ? 500 : 300)),
+                        end: Int(num(n["end"]) ?? 0), x2: num(n["x2"]) ?? x, y2: num(n["y2"]) ?? y,
+                        scale: num(n["scale"]) ?? 1)
         }
         return Stable(step: Int(num(o["step"]) ?? -1), total: Int(num(o["total"]) ?? -1),
                       done: o["done"] as? Bool ?? false, ok: o["ok"] as? Bool ?? false,
                       part: num(o["part"]).map { Int($0) }, next: next)
+    }
+
+    /// One gesture of `n` other than a tap, as a finger does it (Next's rules). Returns what was
+    /// done, for the log; nil: not a gesture this test knows (then nothing is done).
+    private func gesture(_ n: Next, _ origin: XCUICoordinate) -> String? {
+        let at = origin.withOffset(CGVector(dx: n.x, dy: n.y))
+        switch n.how {
+        case "double":
+            at.doubleTap()
+            return "double"
+        case "long":
+            at.press(forDuration: Double(max(n.hold, 1)) / 1000)
+            return "long \(n.hold) ms"
+        case "drag":
+            let to = origin.withOffset(CGVector(dx: n.x2, dy: n.y2))
+            let distance = hypot(n.x2 - n.x, n.y2 - n.y)
+            // Points a second, so the move takes about `ms`.
+            let speed = XCUIGestureVelocity(rawValue: max(distance / Double(max(n.ms, 1)) * 1000, 1))
+            // press(forDuration:) at least 0.05 s: XCUITest's drag starts with a press.
+            at.press(forDuration: max(Double(n.hold) / 1000, 0.05), thenDragTo: to, withVelocity: speed,
+                     thenHoldForDuration: Double(max(n.end, 0)) / 1000)
+            return "drag to \(Int(n.x2)),\(Int(n.y2)) held \(n.hold) ms, \(n.ms) ms"
+        case "pinch":
+            // Scale a second: negative to bring the fingers together (XCUIElement.pinch's rule).
+            let secs = max(Double(n.ms) / 1000, 0.1)
+            var v = (n.scale - 1) / secs
+            if abs(v) < 0.2 { v = n.scale < 1 ? -0.2 : 0.2 }
+            app.webViews.firstMatch.pinch(withScale: CGFloat(n.scale), velocity: CGFloat(v))
+            return String(format: "pinch to %.2f", n.scale)
+        default:
+            return nil
+        }
     }
 
     /// 按鈕不動 (ceo 2026-11-27; the user on TestFlight 0.1.0 (4): the boxes jump when a unit's + and −
@@ -264,6 +322,14 @@ final class SmokeUITests: XCTestCase {
             let ask = s.next.map { n in n.seq.map { "seq \($0)" } ?? "step \(s.step)" }
             if let n = s.next, let ask, ask != tapped {
                 let t = Date()
+                if n.how != "tap" {
+                    guard let did = gesture(n, origin) else { throw stop("the page asked for \"\(n.how)\", not a gesture this test knows: \(label)") }
+                    log(String(format: "STABLE step %d/%d %@ %@ %@ at %d,%d in %.1f s", s.step, s.total, ask, n.id, did,
+                               Int(n.x), Int(n.y), Date().timeIntervalSince(t)))
+                    tapped = ask
+                    since = Date()
+                    continue
+                }
                 for k in 0 ..< max(n.times, 1) {
                     if k > 0 { usleep(useconds_t(max(n.gap, 0) * 1000)) }
                     let one = Date()
@@ -292,6 +358,329 @@ final class SmokeUITests: XCTestCase {
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
         safari.activate()
         try readView(safari, "safari")
+    }
+
+    private func epochMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    /// Taps mobile-diag.js's 美術 link `link` on the start screen, then reads the diag line's "art"
+    /// (localStorage's war-game.proto.art as JSON: null, or "off") until it is `want`, at most
+    /// 10 s. Returns the last read; "no link" when the link never showed.
+    private func setArt(_ link: String, want: String) -> String {
+        let a = app.links[link].firstMatch
+        if !a.waitForExistence(timeout: 30) { return "no link" }
+        a.tap()
+        var last = "not read"
+        let end = Date().addingTimeInterval(10)
+        repeat {
+            let e = first(.staticText, "label BEGINSWITH %@", "mobile-diag ")
+            if e.waitForExistence(timeout: 5), let r = e.label.range(of: #""art":(null|"[^"]*")"#, options: .regularExpression) {
+                last = String(e.label[r].dropFirst(6))
+                if last == want { return last }
+            }
+            usleep(500_000)
+        } while Date() < end
+        return last
+    }
+
+    /// The diag line once, raw, logged.
+    private func diagLine(_ tag: String) -> String {
+        let e = first(.staticText, "label BEGINSWITH %@", "mobile-diag ")
+        guard e.waitForExistence(timeout: 10) else {
+            log("\(tag) diag not found")
+            return ""
+        }
+        let label = e.label
+        log("\(tag) diag \(label)")
+        return label
+    }
+
+    /// The page's Date.now() of each "<event> <t>" in a diag line's logs (mobile-diag.js).
+    private func times(_ event: String, _ label: String) -> [Int64] {
+        label.components(separatedBy: "\"").compactMap { $0.hasPrefix("\(event) ") ? Int64($0.dropFirst(event.count + 1)) : nil }
+    }
+
+    /// The first leave at or after `since` in a diag line's logs: mobile-diag's "clock <event> <s> <t>"
+    /// for app-away, hidden or pagehide, the earliest, with the HUD's game time then; nil: none.
+    private func firstLeave(_ label: String, since: Int64) -> (event: String, at: Int64, clock: Int?)? {
+        var best: (event: String, at: Int64, clock: Int?)?
+        for s in label.components(separatedBy: "\"") {
+            let p = s.split(separator: " ").map(String.init)
+            guard p.count == 4, p[0] == "clock", ["app-away", "hidden", "pagehide"].contains(p[1]),
+                  let t = Int64(p[3]), t >= since else { continue }
+            if best == nil || t < best!.at { best = (p[1], t, Int(p[2])) }
+        }
+        return best
+    }
+
+    /// Presses Home: the time it was pressed and the time the call came back, in epoch ms. A call
+    /// over 5 s (the simulator's, on a runner short of memory: run 46487201165, trip 10, 5.8 s) is a
+    /// WARNING only; smoke.sh adds the runner's memory then, by its "(at <ms>)".
+    private func pressHome(_ tag: String) -> (press: Int64, pressed: Int64) {
+        let press = epochMs()
+        XCUIDevice.shared.press(.home)
+        let pressed = epochMs()
+        if pressed - press > 5000 { log("WARNING: \(tag): the Home press took \(pressed - press) ms (at \(press))") }
+        return (press, pressed)
+    }
+
+    /// The kept game's tick as last seen at or after `since` in a diag line's logs (mobile-diag's
+    /// "start <tick> <t>", the kept tick when it began watching or the page opened, and "saved
+    /// <tick> <t>", each change): what the game goes on from. And the first "saved" then.
+    private func kept(_ label: String, since: Int64) -> (tick: Int, at: Int64, firstSaved: Int64?)? {
+        var last: (tick: Int, at: Int64)?
+        var firstSaved: Int64?
+        for s in label.components(separatedBy: "\"") {
+            let p = s.split(separator: " ").map(String.init)
+            guard p.count == 3, p[0] == "start" || p[0] == "saved", let tick = Int(p[1]), let t = Int64(p[2]), t >= since else { continue }
+            if last == nil || t >= last!.at { last = (tick, t) }
+            if p[0] == "saved" && (firstSaved == nil || t < firstSaved!) { firstSaved = t }
+        }
+        guard let last else { return nil }
+        return (tick: last.tick, at: last.at, firstSaved: firstSaved)
+    }
+
+    /// The leave checks (ceo 2026-11-30) for a trip away or a kill: app-away came within 10 s of
+    /// the Home press, and three game times agree: L, the HUD's at the first leave (app-away, or
+    /// hidden / pagehide when one came first; not the test's reading before Home: the simulator's
+    /// press can take seconds to reach the app, run 46427077216, kill 3); S, the kept game's
+    /// (its tick ÷ 20, kept()); R, `now` (back, or gone on with).
+    /// By direction (ceo 2026-12-01), not one tolerance for all: run 46563868824's main test had
+    /// L 78 s, S 82.55 s saved 1.4 s after app-away, R 82 s, on a slow 7 GB runner: the game went
+    /// on from where it was kept, and the HUD read at the leave was behind the game (or the game
+    /// ran on a few steps before its pause took hold). So:
+    /// - |R − S| > 1 s: a finding; the game ran while away, or did not go on from what was kept.
+    /// - S < L − 1 s: a finding; what was kept is older than what the player saw (the save at
+    ///   leaving missed or was late, and the 30 s save is what is left).
+    /// - S > L + 10 s: a finding; more than a HUD behind can explain.
+    /// - S > L + 1 s: a WARNING only, with L, S, R, app-away's and the save's delays and the
+    ///   runner's memory then (smoke.sh, by "(at <ms>)"): the game ahead of the HUD; the player
+    ///   goes on from the right place.
+    /// The save's delay after the leave is logged, not judged; the kill 1 s after Home says it.
+    /// Logs, adds findings; returns app-away's delay in ms.
+    @discardableResult
+    private func checkLeave(_ tag: String, _ label: String, press: Int64, pressed: Int64, now: Int) -> Int64? {
+        let away = times("app-away", label).first(where: { $0 >= press - 2000 })
+        let delay = away.map { $0 - press }
+        // Within 10 s of the Home press's call coming back (ceo 2026-12-01: how long the call
+        // itself takes is the simulator's; it is logged, and a slow one is a warning).
+        let shown = away.map { "+\($0 - press) ms (+\($0 - pressed) ms after the call came back)" } ?? "none"
+        if away == nil || away! - pressed > 10_000 { findings.append("\(tag): no app-away within 10 s of the Home press (\(shown))") }
+        guard let lead = firstLeave(label, since: press - 2000), let l = lead.clock else {
+            findings.append("\(tag): no game time at app-away, hidden or pagehide")
+            log("\(tag): app-away \(shown); no leave with a game time")
+            return delay
+        }
+        let k = kept(label, since: lead.at)
+        let s = k.map { $0.tick / 20 }
+        let savedAfter = k?.firstSaved.map { "saved +\($0 - lead.at) ms after the leave" } ?? "no save seen after the leave, kept as found"
+        let keptShown = k.map { "kept game \($0.tick / 20) s (tick \($0.tick); \(savedAfter))" } ?? "no kept game seen"
+        log("\(tag): app-away \(shown); first leave \(lead.event) +\(lead.at - press) ms at game \(l) s; now \(now) s (\(now - l) s); \(keptShown)")
+        guard let s else {
+            findings.append("\(tag): no kept game seen after the leave (game \(now) s, \(lead.event) at game \(l) s)")
+            return delay
+        }
+        let all = "\(lead.event) at game \(l) s, kept \(s) s, now \(now) s"
+        if abs(now - s) > 1 { findings.append("\(tag): went on at game \(now) s, the kept game is at \(s) s (\(all))") }
+        if s < l - 1 {
+            findings.append("\(tag): the kept game (\(s) s) is older than the game at the leave (\(l) s) (\(all))")
+        } else if s > l + 10 {
+            findings.append("\(tag): the kept game (\(s) s) is more than 10 s ahead of the HUD at the leave (\(l) s) (\(all))")
+        } else if s > l + 1 {
+            log("WARNING: \(tag): the kept game \(s) s is ahead of the HUD at the leave, \(l) s (now \(now) s; app-away \(shown); \(savedAfter)) (at \(lead.at))")
+        }
+        return delay
+    }
+
+    /// 繼續 on screen and hittable within `seconds`: the app may still be coming back (run
+    /// 46433051004 attempt 3, trip 2: read 2 s after activate, before the app's resume came; the
+    /// game was paused). A game that is not paused shows no 繼續, so this still fails then.
+    private func shows(_ e: XCUIElement, within seconds: Double) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        repeat {
+            if e.exists && e.isHittable { return true }
+            usleep(500_000)
+        } while Date() < end
+        return false
+    }
+
+    /// 繼續 no longer on screen (the game going on) within `seconds`.
+    private func goesOn(_ resume: XCUIElement, within seconds: Double) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if !(resume.exists && resume.isHittable) { return true }
+            usleep(500_000)
+        }
+        return false
+    }
+
+    /// mobile-diag's "tap <type> <label> <t>" lines at or after `since`.
+    private func pageTaps(_ label: String, since: Int64) -> [String] {
+        label.components(separatedBy: "\"").filter { $0.hasPrefix("tap ") && (Int64($0.split(separator: " ").last ?? "") ?? 0) >= since }
+    }
+
+    /// What the page made of a tap on 繼續, from mobile-diag's "tap <type> <label> <t>" lines at or
+    /// after `since`: a click; a press that never became one (ceo 2026-12-01: release run 46522137398,
+    /// pointerdowns on 繼續 and no click, on a runner short of memory); or no tap at all.
+    private enum TapSeen {
+        case click(String)
+        case pressOnly(String)
+        case none(String)
+
+        /// What it was, for the log and the findings.
+        var said: String {
+            switch self {
+            case let .click(seen): return "the page got a click on 繼續 (\(seen))"
+            case let .pressOnly(seen): return "the tap never became a click on the page (\(seen))"
+            case let .none(seen): return "the tap never reached the page (\(seen))"
+            }
+        }
+
+        var clicked: Bool {
+            if case .click = self { return true }
+            return false
+        }
+    }
+
+    private func tapSeen(_ label: String, since: Int64) -> TapSeen {
+        let taps = pageTaps(label, since: since)
+        let seen = taps.isEmpty ? "no tap at all" : taps.joined(separator: ", ")
+        let on = taps.filter { $0.contains("繼續") }
+        let time = { (type: String) -> Int64? in on.first { $0.hasPrefix("tap \(type) ") }.flatMap { Int64($0.split(separator: " ").last ?? "") } }
+        if time("click") != nil { return .click(seen) }
+        if let down = time("pointerdown") {
+            let up = time("pointerup").map { "up \($0 - down) ms after down" } ?? "no pointerup"
+            let cancel = time("pointercancel").map { ", pointercancel \($0 - down) ms after down" } ?? ", no pointercancel"
+            return .pressOnly("\(up)\(cancel); \(seen)")
+        }
+        return .none(seen)
+    }
+
+    /// Taps 繼續 and checks the game goes on within 5 s (ceo 2026-12-01: run 46433051004's main
+    /// smoke test tapped 繼續 and the game stayed paused for 10 minutes). A tap that does nothing is
+    /// told by mobile-diag's "tap" lines (TapSeen); then one more tap, never quietly. Judged (ceo
+    /// 2026-12-01): a click on 繼續 and the game not going on, either tap: a finding, our bug. A first
+    /// tap that never reached the page or never became a click, and the second going on: a warning
+    /// only, the simulator's. Both taps so: a finding. The warnings and those findings carry
+    /// "(at <ms>)", for smoke.sh to add the runner's memory then. Returns the taps made.
+    @discardableResult
+    private func tapResume(_ tag: String, _ resume: XCUIElement) -> Int {
+        let t = epochMs()
+        resume.tap()
+        if goesOn(resume, within: 5) {
+            log("\(tag): tapped 繼續, going on (1 tap)")
+            return 1
+        }
+        let first = tapSeen(diagLine("\(tag) 繼續 did nothing"), since: t - 500)
+        log("\(tag): tapped 繼續, still paused after 5 s; \(first.said)")
+        if first.clicked { findings.append("\(tag): \(first.said) and the game did not go on") }
+        let t2 = epochMs()
+        resume.tap()
+        let again = goesOn(resume, within: 5)
+        let second = tapSeen(diagLine("\(tag) 繼續 again"), since: t2 - 500)
+        log("\(tag): tapped 繼續 again: \(again ? "going on" : "still paused") (2 taps); \(second.said)")
+        if again {
+            if !first.clicked { log("WARNING: \(tag): first tap on 繼續: \(first.said); the second went on (at \(t))") }
+        } else if second.clicked {
+            findings.append("\(tag): second tap: \(second.said) and the game did not go on")
+        } else if !first.clicked {
+            findings.append("\(tag): two taps on 繼續, neither a click: \(first.said); then \(second.said) (at \(t2))")
+        }
+        return 2
+    }
+
+    /// The background save (#590's app-away, #596; ceo 2026-11-30, run by smoke.sh after the rest).
+    /// 12 trips away and back (6 s away): each back paused, at the game time it left. Then 4 times
+    /// Home and killed (3, 3, 3 and 1 s after the Home press is done): each goes on where it left.
+    /// Where it left: the HUD's game time at the first leave (checkLeave), within 1 s.
+    /// Every trip and kill is checked; any miss fails the test at the end. Times in epoch ms: the
+    /// page's Date.now() and this test share the Mac's clock.
+    func testBackgroundTrips() throws {
+        t0 = Date()
+        log("quiescence skipped: \(Quiescence.skip())")
+        app.launch()
+        log("launched")
+        let start = app.buttons["開始"].firstMatch
+        if !start.waitForExistence(timeout: 180) { throw stop("開始 never appeared") }
+        // 美術 off for this game (ceo 2026-12-01; mobile-diag.js's link): the background save has no
+        // use for it, and on a 7 GB runner it ran short of memory. With smoke.sh's services removed
+        // too, swap at most 0.6–1.5 GB against 2.1–4.4 GB, three pairs on one runner each (runs
+        // 46565163916, 46576292958). Not turned off: a warning only (the same test, more memory).
+        let artOff = setArt("mobile-art-off", want: "\"off\"")
+        log(artOff == "\"off\"" ? "美術 off for this game" : "WARNING: 美術 not turned off for the background save (art \(artOff))")
+        start.tap()
+        log("tapped 開始")
+        let ok = app.buttons["知道了"].firstMatch
+        if ok.waitForExistence(timeout: 240) { ok.tap() }
+        let early = waitForGameTime(70, timeout: 300)
+        if early < 70 { throw stop("the game time never passed 1:10 (last seen \(early) s)") }
+
+        var delays: [Int64] = []
+        for i in 1 ... 12 {
+            let g = gameSeconds() ?? -1
+            let (press, pressed) = pressHome("TRIP \(i)")
+            log("TRIP \(i) Home, game \(g) s read before, press \(press), returned +\(pressed - press) ms")
+            sleep(6)
+            app.activate()
+            sleep(2)
+            let label = diagLine("TRIP \(i)")
+            let resume = app.buttons["繼續"].firstMatch
+            let w0 = Date()
+            let paused = shows(resume, within: 10)
+            let waited = Date().timeIntervalSince(w0)
+            let after = gameSeconds() ?? -1
+            log(String(format: "TRIP %d back: paused %@ (繼續 waited for %.1f s), game %d s", i, paused ? "true" : "false", waited, after))
+            if !paused { findings.append("trip \(i): not paused when back") }
+            if let d = checkLeave("TRIP \(i)", label, press: press, pressed: pressed, now: after) { delays.append(d) }
+            if paused { tapResume("TRIP \(i)", resume) }
+            sleep(3)
+        }
+
+        for (k, wait) in [3, 3, 3, 1].enumerated() {
+            let g = gameSeconds() ?? -1
+            let (press, pressed) = pressHome("KILL \(k + 1)")
+            log("KILL \(k + 1) Home, game \(g) s read before, press \(press), returned +\(pressed - press) ms")
+            // `wait` s after the Home press is done (the press itself can take over a second).
+            let left = Int64(wait * 1000) - (epochMs() - pressed)
+            if left > 0 { usleep(useconds_t(left * 1000)) }
+            log("KILL \(k + 1) terminate at +\(epochMs() - press) ms")
+            app.terminate()
+            app.launch()
+            let goOn = first(.button, "label BEGINSWITH %@", "繼續上一局")
+            if !goOn.waitForExistence(timeout: 180) {
+                findings.append("kill \(k + 1): no 繼續上一局")
+                throw stop(findings.joined(separator: "\n"))
+            }
+            let opened = diagLine("KILL \(k + 1) opened")
+            let offered = goOn.label
+            goOn.tap()
+            let minute = Int(offered.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()) ?? 0
+            _ = waitForGameTime(minute * 60, timeout: 300)
+            sleep(3)
+            let back = gameSeconds() ?? -1
+            log("KILL \(k + 1) continued at game \(back) s (offered \(offered))")
+            if let d = checkLeave("KILL \(k + 1) (\(wait) s after Home)", opened, press: press, pressed: pressed, now: back) { delays.append(d) }
+            let resume = app.buttons["繼續"].firstMatch
+            if resume.waitForExistence(timeout: 10) && resume.isHittable { tapResume("KILL \(k + 1)", resume) }
+            // Some game time before the next one, so its save is told from this one's.
+            _ = waitForGameTime(back + 40, timeout: 120)
+        }
+
+        // 美術 back to its default, checked (ceo 2026-12-01): a key left "off" would give the next
+        // test or the next launch on this simulator a game without art. On the start screen again.
+        app.terminate()
+        app.launch()
+        if !first(.button, "label BEGINSWITH %@", "繼續上一局").waitForExistence(timeout: 180) { log("no 繼續上一局 on the start screen after the last kill") }
+        let artNow = setArt("mobile-art-default", want: "null")
+        log("美術 back to its default: art \(artNow)")
+        if artNow != "null" { findings.append("美術 not back to its default after the background save (art \(artNow))") }
+
+        let sorted = delays.sorted()
+        if let last = sorted.last {
+            log("app-away after the Home press: median \(sorted[sorted.count / 2]) ms, max \(last) ms, over \(sorted.count)")
+        }
+        log(findings.isEmpty ? "done" : "done, \(findings.count) finding(s)")
+        for f in findings { log("FINDING: \(f)") }
+        if !findings.isEmpty { XCTFail(findings.joined(separator: "\n")) }
     }
 
     func testFreshInstallPlaySaveContinue() throws {
@@ -323,17 +712,24 @@ final class SmokeUITests: XCTestCase {
         // whether "hidden" came, how long the page ran and when the save landed.
         let early = waitForGameTime(70, timeout: 300)
         if early < 70 { throw stop("the game time never passed 1:10 (last seen \(early) s)") }
-        XCUIDevice.shared.press(.home)
+        let (away, awayPressed) = pressHome("away and back")
         log(String(format: "pressed Home at %d:%02d, coming back", early / 60, early % 60))
         sleep(8)
         app.activate()
         log("back in front")
         sleep(3)
-        checkDiag("back from Home")
+        let backDiag = checkDiag("back from Home")
+        // The page pauses as the app loses the front (app-away, the user 2026-11-30: Home, the app
+        // switcher, Control Center, a call), so it is back paused, at the game time it left.
         let resume = app.buttons["繼續"].firstMatch
-        if resume.exists && resume.isHittable {
-            resume.tap()
-            log("tapped 繼續")
+        checkLeave("away and back", backDiag, press: away, pressed: awayPressed, now: gameSeconds() ?? -1)
+        let w0 = Date()
+        let shown = shows(resume, within: 10)
+        log(String(format: "away and back: paused %@ (繼續 waited for %.1f s)", shown ? "true" : "false", Date().timeIntervalSince(w0)))
+        if shown {
+            tapResume("away and back", resume)
+        } else {
+            findings.append("not paused after Home and back")
         }
 
         // 3. Past 2 minutes of game time (normal speed, 30 ticks a second: about 80 s).
@@ -345,7 +741,7 @@ final class SmokeUITests: XCTestCase {
         // 4. Away (the page keeps the game on visibilitychange), then killed.
         let atHome = gameSeconds() ?? played
         log(String(format: "game time at Home %d:%02d", atHome / 60, atHome % 60))
-        XCUIDevice.shared.press(.home)
+        let (press, pressed) = pressHome("away and killed")
         log("pressed Home")
         sleep(5)
         app.terminate()
@@ -356,7 +752,7 @@ final class SmokeUITests: XCTestCase {
         log("launched again")
         let goOn = first(.button, "label BEGINSWITH %@", "繼續上一局")
         if !goOn.waitForExistence(timeout: 180) { throw stop("no 繼續上一局 after opening again") }
-        checkDiag("after opening again")
+        let opened = checkDiag("after opening again")
         // Read before the tap: the button is gone after it.
         let offered = goOn.label
         log("offered: \(offered)")
@@ -373,9 +769,8 @@ final class SmokeUITests: XCTestCase {
         sleep(3)
         let continued = gameSeconds() ?? back
         log(String(format: "continued at %d:%02d (Home at %d:%02d)", continued / 60, continued % 60, atHome / 60, atHome % 60))
-        if continued < atHome - 5 {
-            findings.append(String(format: "the background save is missing: Home at %d:%02d, continued at %d:%02d", atHome / 60, atHome % 60, continued / 60, continued % 60))
-        }
+        // Kept as the app left the front: within 1 s of the HUD's game time then.
+        checkLeave("away and killed", opened, press: press, pressed: pressed, now: continued)
         if start.exists && start.isHittable { findings.append("開始 still on screen after going on") }
         shot("05-continued")
         checkDiag("after going on")
