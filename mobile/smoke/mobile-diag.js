@@ -418,9 +418,17 @@
       "position:fixed;left:2px;bottom:40px;z-index:2147483647;pointer-events:none;font:9px/1.2 monospace;color:#fff;background:rgba(0,0,0,.55);padding:1px 3px;max-width:70vw";
     const surface = document.createElement("div");
     surface.style.cssText = "position:fixed;inset:0;z-index:2147483646;touch-action:none;background:rgba(40,60,90,.25)";
-    document.body.append(surface, line);
     const cx = Math.round(innerWidth / 2);
     const cy = Math.round(innerHeight / 2);
+    // A clear box the pinch can be asked on by its name (next.el; client 2026-12-01: the 走一遍
+    // page's "walk-pinch" over the battlefield, so that neither finger lands on the HUD), letting
+    // the touches through to what is under it.
+    const pinchBox = { x: cx - 180, y: cy - 100, w: 360, h: 200 };
+    const box = document.createElement("div");
+    box.setAttribute("role", "img");
+    box.setAttribute("aria-label", "walk-pinch");
+    box.style.cssText = `position:fixed;left:${pinchBox.x}px;top:${pinchBox.y}px;width:${pinchBox.w}px;height:${pinchBox.h}px;z-index:2147483647;pointer-events:none;border:1px dashed rgba(255,255,255,.5)`;
+    document.body.append(surface, box, line);
     const asks = [
       { id: "tap", how: "tap", x: 320, y: 180 },
       { id: "double", how: "double", x: 480, y: 180 },
@@ -429,6 +437,8 @@
       { id: "box", how: "drag", x: 300, y: 150, x2: 560, y2: 330, hold: 600, ms: 300 },
       { id: "pinch-out", how: "pinch", x: cx, y: cy, scale: 2, ms: 500 },
       { id: "pinch-in", how: "pinch", x: cx, y: cy, scale: 0.5, ms: 500 },
+      { id: "pinch-box-out", how: "pinch", x: cx, y: cy, scale: 2, ms: 500, el: "walk-pinch" },
+      { id: "pinch-box-in", how: "pinch", x: cx, y: cy, scale: 0.5, ms: 500, el: "walk-pinch" },
     ];
     const s = { step: 0, total: asks.length, next: null, miss: 0, misses: [], got: [], done: false, ok: false };
     let seq = 0;
@@ -487,6 +497,9 @@
           got.ratio = Math.round((d1 / Math.max(d0, 1)) * 100) / 100;
           got.centre = [Math.round((ps[0].x0 + ps[1].x0) / 2), Math.round((ps[0].y0 + ps[1].y0) / 2)];
           if (a.scale > 1 ? got.ratio < 1.2 : got.ratio > 0.83) why.push(`fingers ${got.ratio}× apart`);
+          // On the box: both fingers down inside it (10 px of leeway).
+          const inBox = (p) => p.x0 >= pinchBox.x - 10 && p.x0 <= pinchBox.x + pinchBox.w + 10 && p.y0 >= pinchBox.y - 10 && p.y0 <= pinchBox.y + pinchBox.h + 10;
+          if (a.el && !(inBox(ps[0]) && inBox(ps[1]))) why.push(`a finger down outside ${a.el}`);
         }
       }
       got.ok = why.length === 0;

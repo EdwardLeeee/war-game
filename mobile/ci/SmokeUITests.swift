@@ -173,8 +173,11 @@ final class SmokeUITests: XCTestCase {
     /// points), and how. how: "tap" (none given: the same), `times` taps `gap` ms apart; "double",
     /// the system's double tap; "long", held `hold` ms (600); "drag" from x,y to x2,y2, held `hold`
     /// ms first (0; over 350 is the game's 框選), moving for `ms` (300), held `end` ms at the end (0);
-    /// "pinch", two fingers to `scale` (over 1 apart, under 1 together) in `ms` (500), at the web
-    /// view's centre (XCUITest pinches an element, not a point: x,y are not used).
+    /// "pinch", two fingers to `scale` (over 1 apart, under 1 together) in `ms` (500), on the page's
+    /// element whose accessible name is `el` (client 2026-12-01: a clear box over the battlefield, so
+    /// both fingers land on it, not on the HUD or the minimap: the web view's pinch began at
+    /// (59,374) and (873,56)), else the whole web view; XCUITest pinches an element, not a point,
+    /// so x,y are not used.
     private struct Next {
         let id: String
         let x: Double, y: Double
@@ -184,6 +187,7 @@ final class SmokeUITests: XCTestCase {
         let hold: Int, ms: Int, end: Int
         let x2: Double, y2: Double
         let scale: Double
+        let el: String?
     }
 
     private func stable(_ label: String) -> Stable? {
@@ -198,7 +202,7 @@ final class SmokeUITests: XCTestCase {
                         gap: Int(num(n["gap"]) ?? 150), seq: num(n["seq"]).map { Int($0) }, how: how,
                         hold: Int(num(n["hold"]) ?? (how == "long" ? 600 : 0)), ms: Int(num(n["ms"]) ?? (how == "pinch" ? 500 : 300)),
                         end: Int(num(n["end"]) ?? 0), x2: num(n["x2"]) ?? x, y2: num(n["y2"]) ?? y,
-                        scale: num(n["scale"]) ?? 1)
+                        scale: num(n["scale"]) ?? 1, el: n["el"] as? String)
         }
         return Stable(step: Int(num(o["step"]) ?? -1), total: Int(num(o["total"]) ?? -1),
                       done: o["done"] as? Bool ?? false, ok: o["ok"] as? Bool ?? false,
@@ -230,8 +234,20 @@ final class SmokeUITests: XCTestCase {
             let secs = max(Double(n.ms) / 1000, 0.1)
             var v = (n.scale - 1) / secs
             if abs(v) < 0.2 { v = n.scale < 1 ? -0.2 : 0.2 }
-            app.webViews.firstMatch.pinch(withScale: CGFloat(n.scale), velocity: CGFloat(v))
-            return String(format: "pinch to %.2f", n.scale)
+            let web = app.webViews.firstMatch
+            var target = web
+            var on = "the web view"
+            if let el = n.el, !el.isEmpty {
+                let e = web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", el)).firstMatch
+                if e.waitForExistence(timeout: 5) {
+                    target = e
+                    on = "\(el) at \(Int(e.frame.minX)),\(Int(e.frame.minY)) \(Int(e.frame.width))×\(Int(e.frame.height))"
+                } else {
+                    on = "the web view (no \(el) found)"
+                }
+            }
+            target.pinch(withScale: CGFloat(n.scale), velocity: CGFloat(v))
+            return String(format: "pinch to %.2f on %@", n.scale, on)
         default:
             return nil
         }
