@@ -274,19 +274,21 @@ relieve() { # relieve <what comes next>: restart_sim when 1 GB or more is in swa
 }
 restart_sim "按鈕不動"
 
-# One run of testStableButtons beside its watchdog: stable_run <label> <link> <required> [part];
-# returns xcodebuild's exit; its SMOKE lines (and the watchdog's) in <label>.txt.
+# One run of testStableButtons beside its watchdog: stable_run <label> <link> <required> [part]
+# [line: stable-buttons, or walk for client's 走一遍 page]; returns xcodebuild's exit; its SMOKE
+# lines (and the watchdog's) in <label>.txt, and all of them in stable.txt (walk.txt for 走一遍).
 stable_run() {
-    local code=0 dog
+    local code=0 dog line="${5:-stable-buttons}" all="${out}/stable.txt"
+    [ "${line}" = stable-buttons ] || all="${out}/${line}.txt"
     # The result: the page's last line, or none to run (part 1 without parts goes on: not one).
-    watchdog "$1" testStableButtons 120 'STABLE (stable-buttons \{|skipped:|page has no parts: nothing to run)' &
+    watchdog "$1" testStableButtons 120 "STABLE (${line} \\{|skipped:|page has no parts: nothing to run)" &
     dog=$!
-    run "$1" testStableButtons TEST_RUNNER_STABLE_LINK="$2" TEST_RUNNER_STABLE_REQUIRED="$3" TEST_RUNNER_STABLE_PART="${4:-}" || code=$?
+    run "$1" testStableButtons TEST_RUNNER_STABLE_LINK="$2" TEST_RUNNER_STABLE_REQUIRED="$3" TEST_RUNNER_STABLE_PART="${4:-}" TEST_RUNNER_STABLE_LINE="${line}" || code=$?
     kill "${dog}" >/dev/null 2>&1 || true
     wait "${dog}" 2>/dev/null || true
     cat "${out}/$1-watchdog.txt" >>"${out}/$1.txt" 2>/dev/null || true
-    echo "SMOKE $1: exit ${code} (required $3)" >>"${out}/stable.txt"
-    cat "${out}/$1.txt" >>"${out}/stable.txt"
+    echo "SMOKE $1: exit ${code} (required $3)" >>"${all}"
+    cat "${out}/$1.txt" >>"${all}"
     xcrun simctl terminate "${udid}" com.edwardleeee.wargame >/dev/null 2>&1 || true
     # After a watchdog stop the test runner may still be there.
     xcrun simctl terminate "${udid}" com.edwardleeee.wargame.smoketests.xctrunner >/dev/null 2>&1 || true
@@ -340,10 +342,8 @@ fi
 # again and fails nothing; its count goes in the summary.
 required=0
 [ -f "${here}/../../client/src/lab/stable-buttons.ts" ] && required=1
-parts=4
-summary=""
 ram_mb=$(($(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1048576))
-result_of() { grep -oE 'STABLE stable-buttons \{.*' "${out}/$1.txt" 2>/dev/null | tail -n 1; }
+result_of() { grep -oE "STABLE ${pline} \\{.*" "${out}/$1.txt" 2>/dev/null | tail -n 1; }
 field_of() { result_of "$1" | grep -oE "\"$2\":[0-9]+" | tail -n 1 | cut -d: -f2; }
 # The runner's memory when WebGL was lost in <label>'s run: "swap <M> MB, free <p>%", or "".
 gpu_mem() {
@@ -358,82 +358,90 @@ gpu_note() { # gpu_note <k> <label> <step>: the summary's words and, swap low, t
     echo "SMOKE $2: WebGL lost at step $3 (the runner then: ${m:-no reading}); once more" >&2
     swapped=$(printf '%s' "${m}" | sed -nE 's/^swap ([0-9]+) MB.*/\1/p')
     if [ -n "${swapped}" ] && [ "${swapped}" -lt 256 ]; then
-        w="WARNING: 按鈕不動 part $1: WebGL lost at step $3 on a runner with memory to spare (RAM ${ram_mb} MB, ${m}): the app's own GPU memory? A phone may meet it too"
+        w="WARNING: ${ptitle} part $1: WebGL lost at step $3 on a runner with memory to spare (RAM ${ram_mb} MB, ${m}): the app's own GPU memory? A phone may meet it too"
         echo "::warning::${w}" >&2
         echo "${w}" >>"${out}/warnings.txt"
     fi
     printf '第 %s 段 WebGL 掉了（第 %s 步；%s），重跑' "$1" "$3" "${m:-no reading}"
 }
-k=0
-while [ "${k}" -lt "${parts}" ]; do
-    k=$((k + 1))
-    label="stable-buttons-${k}"
-    if time_up; then
-        summary="${summary}part ${k} and after not run (按鈕不動's ${stable_minutes} minutes were up); "
-        echo "::error::按鈕不動: its ${stable_minutes} minutes were up before part ${k}; the parts after not run"
-        status=1
-        break
-    fi
-    [ "${short}" = 0 ] && relieve "part ${k}"
-    if [ "${short}" = 1 ]; then
-        summary="${summary}part ${k} and after not run (the runner short of memory); "
-        break
-    fi
-    t=$SECONDS
-    code=0
-    stable_run "${label}" "mobile-stable-buttons-${k}" "${required}" "${k}" || code=$?
-    note="part ${k} exit ${code} in $(minutes "${t}") min"
-    if [ "${k}" = 1 ]; then
-        said=$(grep -oE 'STABLE stable-buttons \{.*"parts":[0-9]+' "${out}/${label}.txt" | head -n 1 | sed -E 's/.*"parts":([0-9]+)$/\1/')
-        if [ -n "${said}" ] && [ "${said}" -ge 1 ] && [ "${said}" -le 8 ]; then
-            parts=${said}
-            note="${note} (the page has ${parts} parts)"
-        fi
-    fi
-    lost=$(field_of "${label}" gpuLost)
-    if [ -n "${lost}" ] || { [ "${code}" -ne 0 ] && ! grep -q 'STABLE stable-buttons {.*"done":true' "${out}/${label}.txt"; }; then
-        if [ -n "${lost}" ]; then
-            note="${note}, $(gpu_note "${k}" "${label}" "${lost}")"
-        else
-            echo "SMOKE ${label}: did not get to its end (exit ${code}); once more"
-        fi
-        [ "${short}" = 0 ] && ! time_up && relieve "part ${k} again"
+# parts_run <line> <links' name> <title> <required> <parts if the page says none>: client's page in
+# parts as above (按鈕不動: stable-buttons, mobile-stable-buttons-k; 走一遍: walk, mobile-walk-k);
+# what each part did into summary, status 1 on a failure.
+parts_run() {
+    local pline="$1" plink="$2" ptitle="$3" required="$4" parts="$5" k label t code note said lost again late
+    summary=""
+    k=0
+    while [ "${k}" -lt "${parts}" ]; do
+        k=$((k + 1))
+        label="${pline}-${k}"
         if time_up; then
-            note="${note}, not run again (按鈕不動's ${stable_minutes} minutes were up)"
-            [ -n "${lost}" ] && code=1
-        elif [ "${short}" = 1 ]; then
-            note="${note}, not run again (the runner short of memory)"
-            [ -n "${lost}" ] && code=1
-        else
-            t=$SECONDS
-            code=0
-            stable_run "${label}-again" "mobile-stable-buttons-${k}" "${required}" "${k}" || code=$?
-            note="${note}, ran again (第 ${k} 段重跑過): exit ${code} in $(minutes "${t}") min"
-            label="${label}-again"
-            again=$(field_of "${label}" gpuLost)
-            if [ -n "${again}" ]; then
-                note="${note}, WebGL lost again at step ${again} ($(gpu_mem "${label}")): failed"
-                code=1
+            summary="${summary}part ${k} and after not run (${ptitle}'s ${stable_minutes} minutes were up); "
+            echo "::error::${ptitle}: its ${stable_minutes} minutes were up before part ${k}; the parts after not run"
+            status=1
+            break
+        fi
+        [ "${short}" = 0 ] && relieve "part ${k}"
+        if [ "${short}" = 1 ]; then
+            summary="${summary}part ${k} and after not run (the runner short of memory); "
+            break
+        fi
+        t=$SECONDS
+        code=0
+        stable_run "${label}" "${plink}-${k}" "${required}" "${k}" "${pline}" || code=$?
+        note="part ${k} exit ${code} in $(minutes "${t}") min"
+        if [ "${k}" = 1 ]; then
+            said=$(grep -oE "STABLE ${pline} \\{.*\"parts\":[0-9]+" "${out}/${label}.txt" | head -n 1 | sed -E 's/.*"parts":([0-9]+)$/\1/')
+            if [ -n "${said}" ] && [ "${said}" -ge 1 ] && [ "${said}" -le 8 ]; then
+                parts=${said}
+                note="${note} (the page has ${parts} parts)"
             fi
         fi
-    fi
-    late=$(field_of "${label}" late)
-    [ -n "${late}" ] && [ "${late}" -gt 0 ] && note="${note}, ${late} tap(s) came a step late"
-    summary="${summary}${note}; "
-    if [ "${code}" -ne 0 ]; then
-        echo "::error::按鈕不動 (part ${k}): xcodebuild exit ${code}"
-        grep -E 'error:|XCTAssert|failed' "${out}/${label}.log" | tail -n 20
-        status=1
-    fi
-    if grep -q 'STABLE skipped: no stable-buttons line' "${out}/stable-buttons-${k}.txt"; then
-        summary="${summary}no page to run (this build has no client/src/lab/stable-buttons.ts); "
-        break
-    fi
-    if grep -q 'STABLE page has no parts' "${out}/stable-buttons-${k}.txt"; then
-        summary="${summary}the page has no parts: all of it was part 1; "
-        break
-    fi
-done
+        lost=$(field_of "${label}" gpuLost)
+        if [ -n "${lost}" ] || { [ "${code}" -ne 0 ] && ! grep -qE "STABLE ${pline} \\{.*\"done\":true" "${out}/${label}.txt"; }; then
+            if [ -n "${lost}" ]; then
+                note="${note}, $(gpu_note "${k}" "${label}" "${lost}")"
+            else
+                echo "SMOKE ${label}: did not get to its end (exit ${code}); once more"
+            fi
+            [ "${short}" = 0 ] && ! time_up && relieve "part ${k} again"
+            if time_up; then
+                note="${note}, not run again (${ptitle}'s ${stable_minutes} minutes were up)"
+                [ -n "${lost}" ] && code=1
+            elif [ "${short}" = 1 ]; then
+                note="${note}, not run again (the runner short of memory)"
+                [ -n "${lost}" ] && code=1
+            else
+                t=$SECONDS
+                code=0
+                stable_run "${label}-again" "${plink}-${k}" "${required}" "${k}" "${pline}" || code=$?
+                note="${note}, ran again (第 ${k} 段重跑過): exit ${code} in $(minutes "${t}") min"
+                label="${label}-again"
+                again=$(field_of "${label}" gpuLost)
+                if [ -n "${again}" ]; then
+                    note="${note}, WebGL lost again at step ${again} ($(gpu_mem "${label}")): failed"
+                    code=1
+                fi
+            fi
+        fi
+        late=$(field_of "${label}" late)
+        [ -n "${late}" ] && [ "${late}" -gt 0 ] && note="${note}, ${late} tap(s) came a step late"
+        summary="${summary}${note}; "
+        if [ "${code}" -ne 0 ]; then
+            echo "::error::${ptitle} (part ${k}): xcodebuild exit ${code}"
+            grep -E 'error:|XCTAssert|failed' "${out}/${label}.log" | tail -n 20
+            status=1
+        fi
+        if grep -q "STABLE skipped: no ${pline} line" "${out}/${pline}-${k}.txt"; then
+            summary="${summary}no page to run (this build has not ${ptitle}'s page); "
+            break
+        fi
+        if grep -q 'STABLE page has no parts' "${out}/${pline}-${k}.txt"; then
+            summary="${summary}the page has no parts: all of it was part 1; "
+            break
+        fi
+    done
+}
+parts_run stable-buttons mobile-stable-buttons 按鈕不動 "${required}" 4
 echo "SMOKE stable-buttons parts: ${summary}" | tee -a "${out}/stable.txt"
 cat "${out}/stable.txt"
 # The watchdogs after this (the background save's) have no 60 minutes.
@@ -513,6 +521,24 @@ fi
 xcrun simctl terminate "${udid}" com.edwardleeee.wargame >/dev/null 2>&1 || true
 xcrun simctl terminate "${udid}" com.edwardleeee.wargame.smoketests.xctrunner >/dev/null 2>&1 || true
 
+# 走一遍 (ceo 2026-12-01): client's page of the real game in parts (?test=1&walk=k&res=0.5; 1 the
+# camera and choosing, 2 the economy and building, 3 training and groups, 4 a fight, 5 towns, 6 a
+# siege, the castle and the end screen, 7 the tutorial), each part a new game, run as 按鈕不動's
+# parts are (restart when short, watchdog, gpuLost once more, "parts" from the page), with 60
+# minutes of its own. Only asked for (SMOKE_WALK=1: a dispatched run's input) until it runs
+# steadily; then before each release, maybe as a job of its own (the job has 120 minutes).
+walk_summary=""
+if [ "${SMOKE_WALK:-}" = 1 ] && [ "${short}" = 0 ]; then
+    walk_required=0
+    ls "${here}/../../client/src/lab/"walk*.ts >/dev/null 2>&1 && walk_required=1
+    stable_minutes=60
+    stable_until=$(($(date +%s) + stable_minutes * 60))
+    parts_run walk mobile-walk 走一遍 "${walk_required}" 7
+    walk_summary=${summary}
+    echo "SMOKE walk parts: ${walk_summary}" | tee -a "${out}/walk.txt"
+    unset stable_until
+fi
+
 app="${dd}/Build/Products/Debug-iphonesimulator/App.app"
 if [ -d "${app}" ]; then bash "${here}/check-app.sh" "${app}" smoke || status=1; fi
 
@@ -552,6 +578,14 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
         grep -v ' diag ' "${out}/bg-trips.txt" 2>/dev/null
         echo '```'
         echo
+        if [ -n "${walk_summary}" ]; then
+            echo "走一遍 (client's walk page, SMOKE_WALK=1):"
+            echo
+            echo '```'
+            grep -E 'parts:|STABLE walk \{|STABLE step|watchdog' "${out}/walk.txt" 2>/dev/null | tail -n 200
+            echo '```'
+            echo
+        fi
         echo "The web view's screen (mobile-view):"
         echo
         echo '```'

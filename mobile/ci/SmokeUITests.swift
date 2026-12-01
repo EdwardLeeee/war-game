@@ -244,10 +244,16 @@ final class SmokeUITests: XCTestCase {
     /// at 446.19,189.5 on the page, 446,189 here). Fails when the page ends not ok: a box moved more
     /// than 1 px, a tap landed elsewhere, or a button did the wrong thing. STABLE_REQUIRED (smoke.sh:
     /// the build has the client's module) makes a page without the line a failure.
+    /// STABLE_LINE "walk" (ceo 2026-12-01): client's 走一遍 page (?test=1&walk=k, the real game in
+    /// parts) instead, its lines walk and walk-detail, the same rules; the game may make it wait
+    /// (a unit training, a siege): a line that changes keeps it going (WalkWait below).
     func testStableButtons() throws {
         t0 = Date()
         let env = ProcessInfo.processInfo.environment
         let required = env["STABLE_REQUIRED"] == "1"
+        let lineName = env["STABLE_LINE"] ?? "stable-buttons"
+        let detailName = lineName == "stable-buttons" ? "stable-detail" : "\(lineName)-detail"
+        let walk = lineName != "stable-buttons"
         // mobile-stable-fake: mobile-diag.js's stand-in, checking this side alone (smoke.sh).
         let which = env["STABLE_LINK"] ?? "mobile-stable-buttons"
         // The part smoke.sh asked for (mobile-stable-buttons-k), none: the whole page.
@@ -257,30 +263,33 @@ final class SmokeUITests: XCTestCase {
         if !link.waitForExistence(timeout: 180) { throw stop("no \(which) link on the start screen") }
         link.tap()
         log("opened \(which)")
-        let line = first(.staticText, "label BEGINSWITH %@", "stable-buttons ")
+        let line = first(.staticText, "label BEGINSWITH %@", "\(lineName) ")
         // In 30 s pieces with a line each: smoke.sh's watchdog stops a test after 120 s without a
         // SMOKE line (run 46427408923 attempt 3: stopped while waiting here on a page without the line).
         var found = false
         for k in 1 ... 4 where !found {
             found = line.waitForExistence(timeout: 30)
-            if !found { log("STABLE no stable-buttons line yet after \(k * 30) s") }
+            if !found { log("STABLE no \(lineName) line yet after \(k * 30) s") }
         }
         if !found {
             shot("stable-no-line")
-            if required { throw stop("the page shows no stable-buttons line") }
-            log("STABLE skipped: no stable-buttons line (this build has no client/src/lab/stable-buttons.ts)")
+            if required { throw stop("the page shows no \(lineName) line") }
+            log("STABLE skipped: no \(lineName) line (this build has not the client's page)")
             return
         }
         // The page's whole account, written at the end of each step (client, 2026-11-27): which boxes
         // moved and by how much, where each tap landed, whether the reaction was right.
-        let detail = first(.staticText, "label BEGINSWITH %@", "stable-detail ")
+        let detail = first(.staticText, "label BEGINSWITH %@", "\(detailName) ")
         // With both lines' lengths (ceo 2026-11-30): does the text XCUITest reads each step grow, and
         // the taps slow with it (run 46116501545: slow taps after step 100)?
         let readDetail = { (when: String, line: String) in
             let d = detail.exists ? detail.label : ""
-            self.log("STABLE size \(when): stable-buttons \(line.count) chars, stable-detail \(d.count) chars")
+            self.log("STABLE size \(when): \(lineName) \(line.count) chars, \(detailName) \(d.count) chars")
             if !d.isEmpty { self.log("STABLE detail \(when): \(d)") }
         }
+        // WalkWait: on 走一遍, the line's last text and when a wait was last logged.
+        var lastLabel = ""
+        var waitLogged = Date.distantPast
         let skipped = Quiescence.skip()
         log("STABLE taps without waiting for the app to go quiet: \(skipped.isEmpty ? "not available, taps wait" : skipped.joined(separator: ", "))")
         let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
@@ -294,7 +303,7 @@ final class SmokeUITests: XCTestCase {
         let end = Date().addingTimeInterval(3000)
         while Date() < end {
             let label = line.label
-            guard let s = stable(label) else { throw stop("unreadable stable-buttons line: \(label)") }
+            guard let s = stable(label) else { throw stop("unreadable \(lineName) line: \(label)") }
             // A part asked for: the page must run that part, as its first line that asks for a tap
             // (or ends) says. Not its very first line: the page writes one (part 0) as it loads,
             // before it reads ?part= (run 46479702064: every part failed on it). A page without
@@ -315,7 +324,7 @@ final class SmokeUITests: XCTestCase {
                 _ = diagLine("STABLE end")
                 log("STABLE \(label)")
                 shot("stable-done")
-                if !s.ok { XCTFail("按鈕不動: \(label)") }
+                if !s.ok { XCTFail("\(walk ? "走一遍" : "按鈕不動"): \(label)") }
                 return
             }
             if s.step != seenStep {
@@ -346,6 +355,18 @@ final class SmokeUITests: XCTestCase {
                            Int(n.x), Int(n.y), n.times, Date().timeIntervalSince(t)))
                 tapped = ask
                 since = Date()
+            } else if walk && label != lastLabel {
+                // WalkWait: the game plays on (training, a siege) and the page says so on its line;
+                // a line that changes is not a page gone quiet. Logged every 30 s at most, which
+                // also keeps smoke.sh's watchdog fed.
+                lastLabel = label
+                since = Date()
+                if Date().timeIntervalSince(waitLogged) > 30 {
+                    waitLogged = Date()
+                    let waiting = label.range(of: #""waiting":"[^"]*""#, options: .regularExpression).map { String(label[$0]) } ?? "the line changed"
+                    log("STABLE \(lineName) waiting at step \(s.step): \(waiting)")
+                }
+                usleep(300_000)
             } else if Date().timeIntervalSince(since) > 60 {
                 throw stop("the page asked nothing new for 60 s (step \(s.step), last \(tapped ?? "none")): \(label)")
             } else {

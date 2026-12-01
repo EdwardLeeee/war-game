@@ -568,6 +568,9 @@
       // being full.
       ["mobile-save-old-build", "#save-old", 2, "left"],
       ["mobile-save-clear", "#save-clear", 34, "left"],
+      // client's 走一遍 page (ceo 2026-12-01: the real game in parts, each a new game), one link a
+      // part, the battlefield drawn at 0.5 like 按鈕不動's; smoke.sh's SMOKE_WALK runs them.
+      ...[1, 2, 3, 4, 5, 6, 7, 8].map((k) => [`mobile-walk-${k}`, `./?test=1&walk=${k}&res=0.5`, 66 + 32 * (k - 1), "left"]),
     ].map(([name, href, top, side]) => {
       const a = document.createElement("a");
       a.id = a.textContent = name;
