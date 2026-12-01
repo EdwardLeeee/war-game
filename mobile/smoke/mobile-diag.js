@@ -109,6 +109,7 @@
   //   "hidden <t>" / "visible <t>" / "pagehide <t>" / "blur <t>" / "focus <t>"
   //   "start <tick> <t>", "saved <tick> <t>"   the kept game's tick, watched for 20 s from a leave
   //   "alive <t>"         the last time the page ran within those 20 s (one line, overwritten)
+  //   "gpu-lost <t>" / "gpu-restored <t>"   a canvas's WebGL context lost and given back (below)
   const record = (line) => {
     try {
       const log = JSON.parse(localStorage.getItem(LOG) ?? "[]");
@@ -199,6 +200,12 @@
   addEventListener("focus", () => record(`focus ${Date.now()}`));
   document.addEventListener("freeze", () => record(`freeze ${Date.now()}`));
   document.addEventListener("resume", () => back("resume"));
+  // "gpu-lost <t>" / "gpu-restored <t>": a canvas's WebGL context lost and given back (client
+  // 2026-12-01: run 46605113997's part 3 lost it with the runner short of memory, and the game,
+  // as designed, stopped with 「畫面資源不足，請重新整理」; its steps after read as buttons that did
+  // nothing). The events are the canvas's and do not bubble: caught on the way down.
+  addEventListener("webglcontextlost", () => record(`gpu-lost ${Date.now()}`), true);
+  addEventListener("webglcontextrestored", () => record(`gpu-restored ${Date.now()}`), true);
 
   const box = document.createElement("div");
   box.id = "mobile-diag";
