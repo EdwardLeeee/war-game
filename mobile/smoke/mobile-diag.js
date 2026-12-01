@@ -481,10 +481,14 @@
     // top-right corner, only on the plain page's start screen (never over a button under test).
     // A second link opens the stand-in below (stable=fake), which checks the tapping side alone.
     // Then one link a part (ceo 2026-12-01: the page in parts, each on a fresh app, smoke.sh).
+    // The battlefield's canvas drawn at 0.5 (client #609, ?test=1&res=0.5; the page and its buttons
+    // as ever): on a 7 GB runner the simulator's drawing took 8–9 GB at 2 and part 3 crawled (16–26
+    // minutes, 2–3% free); at 0.5, 0.5–3 GB and about 8 minutes (run 46607747140, one runner).
+    const buttons = "./?test=1&mock=1&stable=1&res=0.5";
     const links = [
-      ["mobile-stable-buttons", "./?test=1&mock=1&stable=1", 2],
+      ["mobile-stable-buttons", buttons, 2],
       ["mobile-stable-fake", "./?test=1&mock=1&stable=fake", 34],
-      ...[1, 2, 3, 4].map((k) => [`mobile-stable-buttons-${k}`, `./?test=1&mock=1&stable=1&part=${k}`, 34 + 32 * k]),
+      ...[1, 2, 3, 4].map((k) => [`mobile-stable-buttons-${k}`, `${buttons}&part=${k}`, 34 + 32 * k]),
       // 美術 off for the next game, and back to the default (ceo 2026-12-01: the background save
       // has no use for the art, and on a 7 GB runner it ran short of memory; client: the key is
       // read when a game starts, and the game and its save are the same either way).
@@ -495,7 +499,7 @@
       // The gestures' stand-in (fakeGestures above), checked by smoke.sh like stable=fake.
       ["mobile-stable-gestures", "./?test=1&mock=1&stable=gestures", 258],
       // Parts 5 to 8, for a page cut finer (ceo 2026-12-01: smoke.sh runs as many as the page says).
-      ...[5, 6, 7, 8].map((k) => [`mobile-stable-buttons-${k}`, `./?test=1&mock=1&stable=1&part=${k}`, 290 + 32 * (k - 5)]),
+      ...[5, 6, 7, 8].map((k) => [`mobile-stable-buttons-${k}`, `${buttons}&part=${k}`, 290 + 32 * (k - 5)]),
     ].map(([name, href, top]) => {
       const a = document.createElement("a");
       a.id = a.textContent = name;
