@@ -342,11 +342,31 @@
       ["mobile-stable-buttons", "./?test=1&mock=1&stable=1", 2],
       ["mobile-stable-fake", "./?test=1&mock=1&stable=fake", 34],
       ...[1, 2, 3, 4].map((k) => [`mobile-stable-buttons-${k}`, `./?test=1&mock=1&stable=1&part=${k}`, 34 + 32 * k]),
+      // SPIKE (mobile/mem-spike, never merged; ceo 2026-12-01): part 1 without the ground cache
+      // (client: &gcache=0), and 美術 off or back to its default for the next game (client: the
+      // key war-game.proto.art; off: no units', buildings' or ground's atlases).
+      ["mobile-stable-buttons-1-gc0", "./?test=1&mock=1&stable=1&part=1&gcache=0", 194],
+      ["mobile-art-off", "#off", 226],
+      ["mobile-art-default", "#default", 258],
     ].map(([name, href, top]) => {
       const a = document.createElement("a");
       a.id = a.textContent = name;
       a.href = href;
       a.style.cssText = `position:fixed;right:70px;top:${top}px;z-index:2147483647;font:11px/1.6 monospace;color:#fff;background:rgba(0,0,0,.7);padding:4px 8px`;
+      if (name.startsWith("mobile-art-")) {
+        a.addEventListener("click", (e) => {
+          e.preventDefault();
+          try {
+            if (name === "mobile-art-off") localStorage.setItem("war-game.proto.art", "off");
+            else localStorage.removeItem("war-game.proto.art");
+          } catch {
+            // Not set: the test sees the link stay.
+            return;
+          }
+          // Gone once done: the test checks that, and it covers nothing later.
+          for (const x of document.querySelectorAll("a[id^='mobile-art-']")) x.remove();
+        });
+      }
       return a;
     });
     const showLink = () => {
