@@ -289,6 +289,18 @@ if [ "${code}" -ne 0 ]; then
     grep -E 'error:|XCTAssert|failed' "${out}/stable-self-check.log" | tail -n 20
     status=1
 fi
+# Then the gestures (ceo 2026-12-01, for client's 走一遍 page): mobile-diag.js's stand-in
+# (stable=gestures) asks for a tap, a double tap, a long press, a drag, a box (held, then dragged)
+# and a pinch each way, and judges the pointers it got by the game's own lines; it must pass.
+code=0
+if [ "${short}" = 0 ]; then
+    stable_run gesture-self-check mobile-stable-gestures 1 || code=$?
+fi
+if [ "${code}" -ne 0 ]; then
+    echo "::error::gestures (gesture-self-check): xcodebuild exit ${code}"
+    grep -E 'error:|XCTAssert|failed' "${out}/gesture-self-check.log" | tail -n 20
+    status=1
+fi
 
 # Then client's page in parts (ceo 2026-12-01: about half the whole runs got stuck, in XCUITest or
 # the runner, at a different step each time): each part a run of its own on a fresh app. A part

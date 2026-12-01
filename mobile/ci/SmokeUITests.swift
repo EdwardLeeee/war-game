@@ -166,7 +166,24 @@ final class SmokeUITests: XCTestCase {
         /// The part the page runs (?part=k), nil: a page without parts, which runs everything.
         let part: Int?
         /// seq: one more for every tap the page asks for (the same place may be asked twice in a row).
-        let next: (id: String, x: Double, y: Double, times: Int, gap: Int, seq: Int?)?
+        let next: Next?
+    }
+
+    /// What the page asks for next (client and mobile, 2026-12-01): where (CSS px, this window's
+    /// points), and how. how: "tap" (none given: the same), `times` taps `gap` ms apart; "double",
+    /// the system's double tap; "long", held `hold` ms (600); "drag" from x,y to x2,y2, held `hold`
+    /// ms first (0; over 350 is the game's 框選), moving for `ms` (300), held `end` ms at the end (0);
+    /// "pinch", two fingers to `scale` (over 1 apart, under 1 together) in `ms` (500), at the web
+    /// view's centre (XCUITest pinches an element, not a point: x,y are not used).
+    private struct Next {
+        let id: String
+        let x: Double, y: Double
+        let times: Int, gap: Int
+        let seq: Int?
+        let how: String
+        let hold: Int, ms: Int, end: Int
+        let x2: Double, y2: Double
+        let scale: Double
     }
 
     private func stable(_ label: String) -> Stable? {
@@ -174,14 +191,50 @@ final class SmokeUITests: XCTestCase {
               let o = (try? JSONSerialization.jsonObject(with: Data(label[i...].utf8))) as? [String: Any]
         else { return nil }
         let num = { (v: Any?) in (v as? NSNumber)?.doubleValue }
-        var next: (id: String, x: Double, y: Double, times: Int, gap: Int, seq: Int?)?
+        var next: Next?
         if let n = o["next"] as? [String: Any], let x = num(n["x"]), let y = num(n["y"]) {
-            next = (n["id"] as? String ?? "?", x, y, Int(num(n["times"]) ?? 1), Int(num(n["gap"]) ?? 150),
-                    num(n["seq"]).map { Int($0) })
+            let how = n["how"] as? String ?? "tap"
+            next = Next(id: n["id"] as? String ?? "?", x: x, y: y, times: Int(num(n["times"]) ?? 1),
+                        gap: Int(num(n["gap"]) ?? 150), seq: num(n["seq"]).map { Int($0) }, how: how,
+                        hold: Int(num(n["hold"]) ?? (how == "long" ? 600 : 0)), ms: Int(num(n["ms"]) ?? (how == "pinch" ? 500 : 300)),
+                        end: Int(num(n["end"]) ?? 0), x2: num(n["x2"]) ?? x, y2: num(n["y2"]) ?? y,
+                        scale: num(n["scale"]) ?? 1)
         }
         return Stable(step: Int(num(o["step"]) ?? -1), total: Int(num(o["total"]) ?? -1),
                       done: o["done"] as? Bool ?? false, ok: o["ok"] as? Bool ?? false,
                       part: num(o["part"]).map { Int($0) }, next: next)
+    }
+
+    /// One gesture of `n` other than a tap, as a finger does it (Next's rules). Returns what was
+    /// done, for the log; nil: not a gesture this test knows (then nothing is done).
+    private func gesture(_ n: Next, _ origin: XCUICoordinate) -> String? {
+        let at = origin.withOffset(CGVector(dx: n.x, dy: n.y))
+        switch n.how {
+        case "double":
+            at.doubleTap()
+            return "double"
+        case "long":
+            at.press(forDuration: Double(max(n.hold, 1)) / 1000)
+            return "long \(n.hold) ms"
+        case "drag":
+            let to = origin.withOffset(CGVector(dx: n.x2, dy: n.y2))
+            let distance = hypot(n.x2 - n.x, n.y2 - n.y)
+            // Points a second, so the move takes about `ms`.
+            let speed = XCUIGestureVelocity(rawValue: max(distance / Double(max(n.ms, 1)) * 1000, 1))
+            // press(forDuration:) at least 0.05 s: XCUITest's drag starts with a press.
+            at.press(forDuration: max(Double(n.hold) / 1000, 0.05), thenDragTo: to, withVelocity: speed,
+                     thenHoldForDuration: Double(max(n.end, 0)) / 1000)
+            return "drag to \(Int(n.x2)),\(Int(n.y2)) held \(n.hold) ms, \(n.ms) ms"
+        case "pinch":
+            // Scale a second: negative to bring the fingers together (XCUIElement.pinch's rule).
+            let secs = max(Double(n.ms) / 1000, 0.1)
+            var v = (n.scale - 1) / secs
+            if abs(v) < 0.2 { v = n.scale < 1 ? -0.2 : 0.2 }
+            app.webViews.firstMatch.pinch(withScale: CGFloat(n.scale), velocity: CGFloat(v))
+            return String(format: "pinch to %.2f", n.scale)
+        default:
+            return nil
+        }
     }
 
     /// 按鈕不動 (ceo 2026-11-27; the user on TestFlight 0.1.0 (4): the boxes jump when a unit's + and −
@@ -269,6 +322,14 @@ final class SmokeUITests: XCTestCase {
             let ask = s.next.map { n in n.seq.map { "seq \($0)" } ?? "step \(s.step)" }
             if let n = s.next, let ask, ask != tapped {
                 let t = Date()
+                if n.how != "tap" {
+                    guard let did = gesture(n, origin) else { throw stop("the page asked for \"\(n.how)\", not a gesture this test knows: \(label)") }
+                    log(String(format: "STABLE step %d/%d %@ %@ %@ at %d,%d in %.1f s", s.step, s.total, ask, n.id, did,
+                               Int(n.x), Int(n.y), Date().timeIntervalSince(t)))
+                    tapped = ask
+                    since = Date()
+                    continue
+                }
                 for k in 0 ..< max(n.times, 1) {
                     if k > 0 { usleep(useconds_t(max(n.gap, 0) * 1000)) }
                     let one = Date()
