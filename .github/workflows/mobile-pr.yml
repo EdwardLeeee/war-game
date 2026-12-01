@@ -115,12 +115,14 @@ jobs:
           set -euo pipefail
           node scripts/web.ts
           npx cap sync ios
+          # Capacitor's frameworks, with retries (ci/packages.sh); every build here uses that folder.
+          bash ci/packages.sh ios/App
           cd ios/App
           start=$SECONDS
           mkdir -p "${GITHUB_WORKSPACE}/smoke-out"
           log="${GITHUB_WORKSPACE}/smoke-out/device-build.log"
           xcodebuild -project App.xcodeproj -scheme App -configuration Release \
-            -sdk iphoneos -destination "generic/platform=iOS" \
+            -sdk iphoneos -destination "generic/platform=iOS" -clonedSourcePackagesDirPath "${RUNNER_TEMP}/spm" \
             -derivedDataPath "${RUNNER_TEMP}/dd-device" CODE_SIGNING_ALLOWED=NO build > "${log}" 2>&1 \
             || { tail -n 60 "${log}"; exit 1; }
           tail -n 3 "${log}"
@@ -128,8 +130,10 @@ jobs:
       - name: Its checks
         if: ${{ !cancelled() && steps.device.outcome == 'success' }}
         run: bash mobile/ci/check-app.sh "${RUNNER_TEMP}/dd-device/Build/Products/Release-iphoneos/App.app" ship
+      # The smoke test only on an app that built (ceo 2026-12-01: run 46638753664 could not fetch
+      # Capacitor's frameworks, and every test after failed in seconds for 10 minutes).
       - name: The smoke copy, and the test target added (never committed)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.device.outcome == 'success' }}
         working-directory: mobile
         run: |
           set -euo pipefail
@@ -139,7 +143,7 @@ jobs:
           gem install --user-install --no-document xcodeproj -v 1.28.1
           ruby ci/add-ui-tests.rb ios/App/App.xcodeproj ci/SmokeUITests.swift
       - name: Smoke test on a fresh iPhone simulator
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.device.outcome == 'success' }}
         run: bash mobile/ci/smoke.sh smoke-out
       # Stage 3's signing (D-163): does a .p12 made by OpenSSL 3 with its defaults, as on the user's
       # Linux machine, go into a macOS keychain? A throwaway self-signed key made here, no secret.
