@@ -119,13 +119,27 @@ test("?test=1&artlab=1：這一局用 art-lab.lock.json 的美術（art-v7 的 R
   assert.equal(parseParams("?artlab=1").artLab, false);
 });
 
-test("戰場像素比 is 2 (the user 2026-11-07); only ?test=1&res=device draws at the device's", () => {
+test("戰場像素比 is 2 (the user 2026-11-07); a test page may ask the device's or a number from 0.1 to 4 (ceo 2026-12-01); a player's page always 2", () => {
+  // A player's page (no test=1): 2, whatever it asks.
   assert.equal(parseParams("").res, 2);
+  assert.equal(parseParams("?res=device").res, 2);
+  assert.equal(parseParams("?res=1").res, 2);
+  assert.equal(parseParams("?res=0.5").res, 2);
+  // A test page: as asked.
   assert.equal(parseParams("?test=1").res, 2);
   assert.equal(parseParams("?test=1&res=2").res, 2);
-  assert.equal(parseParams("?test=1&res=1").res, 2);
-  assert.equal(parseParams("?res=device").res, 2);
   assert.equal(parseParams("?test=1&res=device").res, "device");
+  assert.equal(parseParams("?test=1&res=1").res, 1);
+  assert.equal(parseParams("?test=1&res=0.5").res, 0.5);
+  assert.equal(parseParams("?test=1&res=0.1").res, 0.1);
+  assert.equal(parseParams("?test=1&res=4").res, 4);
+  // Out of 0.1–4, or not a number: 2.
+  assert.equal(parseParams("?test=1&res=0.05").res, 2);
+  assert.equal(parseParams("?test=1&res=5").res, 2);
+  assert.equal(parseParams("?test=1&res=0").res, 2);
+  assert.equal(parseParams("?test=1&res=-1").res, 2);
+  assert.equal(parseParams("?test=1&res=x").res, 2);
+  assert.equal(parseParams("?test=1&res=").res, 2);
 });
 
 test("地面快取 (ceo b2 2026-11-07) is on unless ?test=1&gcache=0; a plain page cannot turn it off", () => {
