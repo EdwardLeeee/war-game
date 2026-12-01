@@ -148,7 +148,6 @@ const NOT_TAPPED: { re: RegExp; reason: string; scene?: string }[] = [
 
 /** Panels this page cannot open in its fake world (?mock=1&market=1), and why: listed with the results. */
 export const NOT_COVERED: { panel: string; reason: string }[] = [
-  { panel: "哨所", reason: "這個假世界（市場）沒有哨所；哨所的假世界是 ?outpost=1，另一套規則" },
   { panel: "攻城工坊", reason: "這個假世界（市場）沒有攻城；攻城的假世界是 ?siege=1，另一套規則" },
   { panel: "搶還是治理（攻下城鎮時）", reason: "要真的打下一座城才會出來，假世界裡測試頁沒有辦法讓它出來" },
   { panel: "中立城鎮、敵方城鎮", reason: "面板只有字、沒有按鈕（panels.ts town：搶／治理只在我方攻下時，留守只在我方的城）" },
@@ -826,6 +825,8 @@ const BUILDINGS: [number, string][] = [
   [10, "箭塔"],
   [11, "馬廄"],
   [15, "市場"],
+  // 哨所 (ceo 2026-12-01): the market's world with the 3 × 3 outpost's rules (?outpost=1&hide=1, ours only).
+  [12, "哨所"],
 ];
 
 /** A town (ours, or one no one holds), tapped on the battlefield (a setup tap): its panel. */
@@ -1253,6 +1254,13 @@ async function runScene(scene: Scene): Promise<void> {
   }
   entered.add(scene.name);
   if (scene.name === "市場") await checkMarketNote(scene);
+  // 哨所: 堅守 first, so that 攻擊 and then 堅守 (their order on the screen) both switch it (ceo 2026-12-01: each tap
+  // measured as it changes the line under them).
+  if (scene.name === "哨所") {
+    const post = hook().selection().building;
+    if (post !== null) hook().send({ c: "outpost_mode", building: post, hold: true });
+    await settle();
+  }
   if (scene.name === "主城" || scene.name === "箭塔") await checkArrival(scene);
   const done = new Set<string>();
   for (let guard = 0; guard < 200; guard++) {
@@ -1280,6 +1288,8 @@ async function runScene(scene: Scene): Promise<void> {
       results.notPressed.push({ scene: scene.name, label, reason: "現在不能按（灰的）" });
       continue;
     }
+    // A mode already on, tapped: nothing switches, nothing to measure (ceo 2026-12-01: 哨所's 攻擊／堅守 never switched).
+    if (scene.name === "哨所" && /^(攻擊|堅守)$/.test(label) && el.getAttribute("aria-pressed") === "true") layoutBad(scene.name, `mode|${label}`, `按「${label}」時本來就是這個模式，量不到切換`);
     // Under the foot of what scrolls (a tall panel: the ⌄ row there): scrolled to, as a player does before tapping it.
     const body = el.closest<HTMLElement>(".sel-body");
     if (body !== null) {
@@ -1374,9 +1384,11 @@ async function runScene(scene: Scene): Promise<void> {
 export async function runStableButtons(): Promise<void> {
   // The fake world with a market, at 20 ticks a second (the app opens ./?test=1&mock=1&stable=1): once, as the page loads.
   const q = new URLSearchParams(location.search);
-  if (q.get("market") !== "1" || q.get("tps") !== "20") {
+  if (q.get("market") !== "1" || q.get("tps") !== "20" || q.get("outpost") !== "1" || q.get("hide") !== "1") {
     q.set("market", "1");
     q.set("tps", "20");
+    q.set("outpost", "1");
+    q.set("hide", "1");
     location.replace(`${location.pathname}?${q.toString()}${location.hash}`);
     return;
   }

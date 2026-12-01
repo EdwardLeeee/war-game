@@ -9,7 +9,7 @@ import { DISPATCH_SHARES, type DispatchPool, dispatchCount, NODE_RESOURCE, RESOU
 import { autoTrainBuildings, buildable, features, garrisonTypes, hasCrystal, holdsOf, missingFor, outpostSlots } from "../../game/features.ts";
 import { MARKET_RESOURCES, marketOn, marketRules, buyPrice, sellGain, tradeBlock, tradeOne } from "../../game/market.ts";
 import { enterOn } from "../../game/enter.ts";
-import { POST_TYPE } from "../../game/outpost.ts";
+import { outpostModeText, POST_TYPE } from "../../game/outpost.ts";
 import type { PendingOrders } from "../../game/pending.ts";
 import { allIn, orderCounts, orderState, type OrderState } from "../../game/orders.ts";
 import { costText as costLine } from "../../game/govern-wait.ts";
@@ -1322,7 +1322,7 @@ export class SelectionInfo {
         if (queue !== null && type === BuildingType.MainCity) {
           const slots = queue.querySelectorAll(":scope > .queue-slot");
           const want = queue.querySelector(".queue-item") === null && (n > 0 || coming > 0);
-          if (want && slots.length === 0) for (let i = 0; i < 5; i++) el("span", queue, "seat empty queue-slot").setAttribute("aria-hidden", "true");
+          if (want && slots.length === 0) for (let i = 0; i < 5; i++) el("span", queue, "queue-slot").setAttribute("aria-hidden", "true");
           if (!want && slots.length > 0) for (const s of slots) s.remove();
         }
       }
@@ -1371,7 +1371,13 @@ export class SelectionInfo {
     // 攻擊 in red as 進攻 (D-080); 堅守 as it is everywhere.
     const attack = button(row, "攻擊", "", () => this.host.command({ c: "outpost_mode", building: id, hold: false }), `chip ${ORDER_TONE.advance}${this.formal ? " red" : ""}`);
     const hold = button(row, "堅守", "", () => this.host.command({ c: "outpost_mode", building: id, hold: true }), this.formal ? "chip gold" : "chip");
+    // What the mode on means, as tall as the other mode's words would be (ceo 2026-12-01: 堅守's are a line shorter at
+    // the app's width, so 攻擊／堅守 and the row with them moved 16 px under the finger as the line went): the other's in
+    // the same place, unseen (style.css).
     const note = el("p", this.el, "garrison-count outpost-note");
+    const noteNow = el("span", note, "now");
+    const noteRoom = el("span", note, "room");
+    noteRoom.setAttribute("aria-hidden", "true");
     if (this.formal) this.el.appendChild(whose);
     whose.setAttribute("role", "group");
     whose.setAttribute("aria-label", "駐守的編隊");
@@ -1416,7 +1422,10 @@ export class SelectionInfo {
       hold.classList.toggle("active", s.hold);
       attack.setAttribute("aria-pressed", String(!s.hold));
       hold.setAttribute("aria-pressed", String(s.hold));
-      if (note.textContent !== s.text) note.textContent = s.text;
+      if (noteNow.textContent !== s.text) noteNow.textContent = s.text;
+      const rules = this.host.view()?.rules;
+      const other = rules === undefined ? "" : outpostModeText(rules, !s.hold, s.inside !== null);
+      if (noteRoom.textContent !== other) noteRoom.textContent = other;
     };
   }
 

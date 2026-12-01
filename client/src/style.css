@@ -1140,6 +1140,20 @@ button.order-retreat {
   font-size: 11px;
 }
 
+/* 哨所's line under 攻擊／堅守: the mode's words and, unseen in the same place, the other mode's (panels.ts), so it is as
+   tall either way and the row over it does not move as the mode is switched (ceo 2026-12-01). */
+.outpost-note {
+  display: grid;
+}
+
+.outpost-note > span {
+  grid-area: 1 / 1;
+}
+
+.outpost-note > .room {
+  visibility: hidden;
+}
+
 .market-note {
   margin: 4px 0 0;
   font-size: 11px;

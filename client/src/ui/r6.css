@@ -571,12 +571,16 @@
   text-align: center;
 }
 
-/* 主城's queue line kept while soldiers are in it or coming (panels.ts): five empty places, as wide as the queue's. */
+/* 主城's queue line kept while soldiers are in it or coming (panels.ts): five empty places, as wide as the queue's, in the
+   empty seats' look (not .seat: those count who hides in it). */
 :root[data-ui="r6"] .sel-info .sel-queue .queue-slot {
+  display: inline-block;
   width: 52px;
   height: 44px;
   box-sizing: border-box;
+  border: 1px solid var(--line);
   border-radius: 6px;
+  background: repeating-linear-gradient(135deg, rgba(242, 238, 228, 0.18) 0 3px, transparent 3px 6px);
   opacity: 0.6;
 }
 

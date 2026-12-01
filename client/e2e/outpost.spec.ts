@@ -98,7 +98,7 @@ test("自己的哨所：寫駐守幾名、最多幾名；＋槍兵叫站著沒�
   await expect(hold).toHaveAttribute("aria-pressed", "false");
   // 攻擊 red as the interface on screen paints it (ceo 2026-11-06: its own colour only).
   expect((await toneOf(attack)).tone).toBe("red");
-  await expect(panel.locator(".outpost-note")).toHaveText("攻擊：敵兵進到哨所 8 格內就去打，追到 12 格就回來");
+  await expect(panel.locator(".outpost-note .now")).toHaveText("攻擊：敵兵進到哨所 8 格內就去打，追到 12 格就回來");
 
   await call.tap();
   await expect.poll(() => lastOrder(page)).toMatchObject({ c: "post", u: [spear[5]], building: id });
@@ -112,7 +112,7 @@ test("自己的哨所：寫駐守幾名、最多幾名；＋槍兵叫站著沒�
   await expect.poll(() => lastOrder(page)).toMatchObject({ c: "outpost_mode", building: id, hold: true });
   await expect(hold).toHaveAttribute("aria-pressed", "true", TICKS);
   await expect(attack).toHaveAttribute("aria-pressed", "false");
-  await expect(panel.locator(".outpost-note")).toHaveText("堅守：站在哨所旁不動，只打走到身邊的；哨所或駐守的兵被打，就一起去打，追到 12 格就回來");
+  await expect(panel.locator(".outpost-note .now")).toHaveText("堅守：站在哨所旁不動，只打走到身邊的；哨所或駐守的兵被打，就一起去打，追到 12 格就回來");
   await shot(page, info, "outpost-panel-hold");
 
   await off.tap();

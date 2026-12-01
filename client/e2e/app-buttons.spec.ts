@@ -40,7 +40,7 @@ for (let k = 1; k <= PARTS; k++) {
       if (document.documentElement !== null) put();
       document.addEventListener("DOMContentLoaded", put);
     }, SAFE);
-    await page.goto(`./?test=1&mock=1&stable=1&market=1&tps=20&part=${k}/${PARTS}`);
+    await page.goto(`./?test=1&mock=1&stable=1&market=1&tps=20&outpost=1&hide=1&part=${k}/${PARTS}`);
     const line = () => page.evaluate(() => (window.__stableButtons?.line ?? null) as unknown);
     for (let guard = 0; guard < 20_000; guard++) {
       const l = (await line()) as Line | null;
@@ -86,6 +86,8 @@ for (let k = 1; k <= PARTS; k++) {
     // Soldiers coming in (ceo 2026-12-01): 主城's buttons where they were.
     if (r.pressedList.some((p) => p.scene === "主城")) expect(r.layoutSeen.some((l) => l.startsWith("主城：兵走進來時，面板的按鈕都沒有動")), "主城: nothing moved as soldiers came in").toBe(true);
     if (r.pressedList.some((p) => p.scene === "主城")) expect(r.layoutSeen.some((l) => l.startsWith("主城：兵在裡面時開始訓練，面板的按鈕都沒有動")), "主城: nothing moved as training began, soldiers in").toBe(true);
+    // 哨所 (ceo 2026-12-01): 攻擊 and 堅守 both tapped, where this part has it (each switching: the page says if not).
+    if (r.pressedList.some((p) => p.scene === "哨所")) expect(["攻擊", "堅守"].filter((m) => !r.pressedList.some((p) => p.scene === "哨所" && p.label === m)), "哨所: 攻擊 and 堅守 tapped").toEqual([]);
     // R28-04 A (ceo 2026-11-30): 市場's note going does not move 買／賣.
     if (r.pressedList.some((p) => p.scene === "市場")) expect(r.layoutSeen.some((l) => l.startsWith("市場：說明收掉前後")), "市場: 買／賣 not moved as the note went").toBe(true);
     if (r.pressedList.some((p) => p.label === "收起選取資訊")) expect(r.layoutSeen.some((l) => l.includes("收起時「展開」在 ✕ 左邊")), "folded: 展開 beside ✕ measured").toBe(true);
