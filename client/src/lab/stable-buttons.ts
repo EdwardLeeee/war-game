@@ -490,6 +490,25 @@ async function waitAllOut(): Promise<string> {
  * The +/− kind, pressed again and again (the user's 「加減法」): one that changes nothing is a failure, not a 「沒驗反應」
  * (ceo 2026-12-01: ten such were tapped and measured nothing, so a jump they would make could not be seen).
  */
+const lastEvents: string[] = [];
+let eventsT0 = 0;
+/**
+ * The last pointer and touch events (type, on what, ms since the first), kept for a switch that did not switch
+ * (ceo 2026-12-01: the app's 取消進駐 twice; real touches through WKWebView — how long held, a pointercancel among them,
+ * the same tap reaching the battlefield's gestures, which in 進駐 pick a building).
+ */
+function recordEvents(): void {
+  const on = (e: Event) => {
+    const t = e.target instanceof Element ? e.target : null;
+    const b = t?.closest("button");
+    const what = b !== null && b !== undefined ? `「${labelOf(b)}」` : t === null ? "?" : `${t.tagName.toLowerCase()}${t.id === "" ? "" : `#${t.id}`}`;
+    if (eventsT0 === 0) eventsT0 = performance.now();
+    lastEvents.push(`${e.type}@${what}+${Math.round(performance.now() - eventsT0)}`);
+    if (lastEvents.length > 12) lastEvents.shift();
+  };
+  for (const type of ["pointerdown", "pointerup", "pointercancel", "touchstart", "touchend", "touchcancel", "click"]) document.addEventListener(type, on, { capture: true, passive: true });
+}
+
 const PLUSMINUS = /^(多要|少要) 1 名|^村民目標(多|少)|^(糧|木|金)(多|少)(一點|留)|^(多|少)留守 1 名|^(多|少)派 1 名|^叫 1 名|^訓練|^取消訓練|^(買|賣) /;
 /** `read` till it moves the way `up` says from `from` (up: more, else fewer), at most `ms`: what it read last. */
 async function moved(read: () => number | null, from: number | null, up: boolean, ms: number): Promise<number | null> {
@@ -737,7 +756,7 @@ function reactionFor(label: string, el: HTMLElement): Reaction | string {
   if (flip !== undefined)
     return exact(
       () => null,
-      () => settled(() => (hasLabel(flip[1]) ? "" : `按了應該出現「${flip[1].source.replace(/[\^$]/g, "")}」，沒有（模式 ${hook().mode()}、選了 ${hook().selection().units.length} 名、看得到的按鈕：${labelsNow().slice(0, 16).join("／")}）`)),
+      () => settled(() => (hasLabel(flip[1]) ? "" : `按了應該出現「${flip[1].source.replace(/[\^$]/g, "")}」，沒有（模式 ${hook().mode()}、選了 ${hook().selection().units.length} 名、看得到的按鈕：${labelsNow().slice(0, 16).join("／")}；最後的事件：${lastEvents.join(" ")}）`)),
     );
   m = /^(.+)：(開|關|暫停)$/.exec(label) ?? /^(.+目前)：(開|暫停)$/.exec(label);
   if (m !== null) {
@@ -1564,6 +1583,7 @@ export async function runStableButtons(): Promise<void> {
     return;
   }
   window.__stableButtons = results;
+  recordEvents();
   // ?part=k/m or ?part=k (of 4): every m-th screen from the k-th, each part its own game from 開始 (this page's load),
   // what it needs set up by its screens. Playwright's tests and the app (mobile 2026-12-01, #598: a run in four) alike.
   // Read first: the line says which part from its first writing (mobile 2026-12-01, #602).
