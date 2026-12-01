@@ -87,6 +87,17 @@ if [ "${status}" -ne 0 ]; then
     tail -n 60 "${out}/xcodebuild.log"
     exit 1
 fi
+# SPIKE 2: the test run's settings Xcode wrote (from Xcode 15, UI tests are screen-recorded by
+# default; an Apple forum thread, 736714, saw SimRenderServer grow with video and not with
+# screenshots) into the log, and a copy with screenshots only, for the "shot" variants.
+xctr_video=$(ls "${dd}"/Build/Products/*.xctestrun 2>/dev/null | head -n 1)
+xctr_shot="${xctr_video%.xctestrun}-shot.xctestrun"
+echo "SPIKE xctestrun: ${xctr_video}"
+plutil -extract TestConfigurations.0.TestTargets.0 json -o - "${xctr_video}" 2>&1 |
+    python3 -c 'import json, sys; d = json.load(sys.stdin); print("SPIKE test target keys:", sorted(d)); print("SPIKE capture-ish:", {k: v for k, v in d.items() if any(w in k.lower() for w in ("capture", "screen", "record", "attachment", "lifetime"))})' 2>&1
+cp "${xctr_video}" "${xctr_shot}"
+plutil -replace TestConfigurations.0.TestTargets.0.PreferredScreenCaptureFormat -string screenshots "${xctr_shot}" &&
+    echo "SPIKE shot copy: $(plutil -extract TestConfigurations.0.TestTargets.0.PreferredScreenCaptureFormat raw -o - "${xctr_shot}" 2>&1)"
 grep -E '^SMOKE |error:|Test Case .*(passed|failed)|XCTAssert|\*\* TEST' "${out}/xcodebuild.log" | tail -n 80
 grep -o 'SMOKE .*' "${out}/xcodebuild.log" >"${out}/smoke.txt" || true
 # The tests' "WARNING:" lines (a tap that never reached the page or never became a click, then one
@@ -156,8 +167,10 @@ run() {
     # The SMOKE lines go to the job's log as they come too: a run cancelled midway uploads no
     # artifact (run 46110331648 lost 50 minutes of 按鈕不動 that way).
     echo "${label}: ${test}"
-    env "$@" xcodebuild test-without-building -project "${project}" -scheme AppSmoke \
-        -configuration Debug -destination "id=${udid}" -derivedDataPath "${dd}" -resultBundlePath "${r}" \
+    # SPIKE 2: from an .xctestrun when xctr is set (the "shot" copy).
+    local how=(-project "${project}" -scheme AppSmoke -configuration Debug -derivedDataPath "${dd}")
+    [ -n "${xctr:-}" ] && how=(-xctestrun "${xctr}")
+    env "$@" xcodebuild test-without-building "${how[@]}" -destination "id=${udid}" -resultBundlePath "${r}" \
         -parallel-testing-enabled NO -only-testing:"AppUITests/SmokeUITests/${test}" 2>&1 |
         tee "${out}/${label}.log" | grep --line-buffered -o 'SMOKE .*'
     code=${PIPESTATUS[0]}
@@ -319,34 +332,46 @@ quiet_sim() { # (b): the simulator's widget and background services removed till
     done
     echo "SPIKE (b): ${n} of ${tried} services removed"
 }
-spike_part() { # spike_part <label> <link>
+videos() { # videos <label>: the screen recordings its result bundle holds
+    echo "$(find "${RUNNER_TEMP:-/tmp}/$1.xcresult.att" -name '*.mp4' 2>/dev/null | wc -l | tr -d ' ') mp4, $(du -sm "${RUNNER_TEMP:-/tmp}/$1.xcresult" 2>/dev/null | cut -f1) MB result bundle"
+}
+spike_part() { # spike_part <label> <link> <(b): 1|0> <capture: video|shot>
     local t t0 code=0
     spike_restart "$1"
+    [ "$3" = 1 ] && quiet_sim
+    xctr=""
+    [ "$4" = shot ] && xctr="${xctr_shot}"
     t=$SECONDS
     t0=$(date +%s)
     stable_run "$1" "$2" 1 1 || code=$?
-    echo "SPIKE $1: exit ${code} in $(minutes "${t}") min; $(peak "${t0}"); $(grep -o 'STABLE stable-buttons {.*' "${out}/$1.txt" | tail -n 1 | cut -c1-160)" | tee -a "${out}/spike.txt"
+    xctr=""
+    echo "SPIKE $1: exit ${code} in $(minutes "${t}") min; $(peak "${t0}"); $(videos "$1"); $(grep -o 'STABLE stable-buttons {.*' "${out}/$1.txt" | tail -n 1 | cut -c1-160)" | tee -a "${out}/spike.txt"
 }
-spike_bg() { # spike_bg <label> <美術: off|default> <(b): 1|0>
+spike_bg() { # spike_bg <label> <美術: off|default> <(b): 1|0> <capture: video|shot>
     local t t0 code=0 dog
     spike_restart "$1"
     [ "$3" = 1 ] && quiet_sim
+    xctr=""
+    [ "$4" = shot ] && xctr="${xctr_shot}"
     t=$SECONDS
     t0=$(date +%s)
     watchdog "$1" testBackgroundTrips 300 'SMOKE +[0-9.]+s done( *$|, [0-9]+ finding)' &
     dog=$!
     run "$1" testBackgroundTrips TEST_RUNNER_BG_TRIPS=4 TEST_RUNNER_BG_KILLS=1 TEST_RUNNER_BG_ART="$2" || code=$?
+    xctr=""
     kill "${dog}" >/dev/null 2>&1 || true
     wait "${dog}" 2>/dev/null || true
     xcrun simctl terminate "${udid}" com.edwardleeee.wargame >/dev/null 2>&1 || true
-    echo "SPIKE $1: exit ${code} in $(minutes "${t}") min; $(peak "${t0}"); $(grep -E 'SPIKE art|done' "${out}/$1.txt" | tr '\n' ' ' | cut -c1-200)" | tee -a "${out}/spike.txt"
+    echo "SPIKE $1: exit ${code} in $(minutes "${t}") min; $(peak "${t0}"); $(videos "$1"); $(grep -E 'SPIKE art|done' "${out}/$1.txt" | tr '\n' ' ' | cut -c1-200)" | tee -a "${out}/spike.txt"
 }
-spike_part stable-gc0 mobile-stable-buttons-1-gc0
-spike_part stable-gc1 mobile-stable-buttons-1
-spike_bg bg-bd off 1
-spike_bg bg-d off 0
-spike_bg bg-b default 1
-spike_bg bg-base default 0
+# SPIKE 2 (ceo 2026-12-01): (b)+(d) against neither, twice in turn; and screenshots only (no video).
+spike_part st-shot mobile-stable-buttons-1 0 shot
+spike_part st-b mobile-stable-buttons-1 1 video
+spike_bg bg-bd off 1 video
+spike_bg bg-shot default 0 shot
+spike_bg bg-base default 0 video
+spike_bg bg-bd2 off 1 video
+spike_bg bg-base2 default 0 video
 echo "SPIKE summary:"
 cat "${out}/spike.txt"
 [ -n "${GITHUB_STEP_SUMMARY:-}" ] && { echo '```'; cat "${out}/spike.txt"; echo '```'; } >>"${GITHUB_STEP_SUMMARY}"
