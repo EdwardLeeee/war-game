@@ -176,13 +176,26 @@ PY
 # after step 117, stuck inside an XCUITest call, so the test's own 60 s rule never ran): the page's
 # CPU into the log every minute; no new SMOKE line for 120 s: a screenshot, the CPU, then the test
 # is stopped, and so fails. Its lines go to the job's log and to <label>-watchdog.txt.
-watchdog() { # watchdog <label> <test> [seconds without a SMOKE line, 120]
-    local log="${out}/$1.log" note="${out}/$1-watchdog.txt" last=-1 n since=$SECONDS beat=$SECONDS quiet=${3:-120}
+# Once the test's result line is in (<result>, an ERE), quiet is only xcodebuild finishing (the
+# result bundle, the screenshots), slow on a runner short of memory: one line then, not a stop (ceo
+# 2026-12-01; run 46544327523's part 3 had its result, then was stopped 2 minutes later). Still
+# quiet 600 s after it: stopped, so a hang there does not hold the job to its timeout and lose all.
+watchdog() { # watchdog <label> <test> [seconds without a SMOKE line, 120] [result line]
+    local log="${out}/$1.log" note="${out}/$1-watchdog.txt" last=-1 n since=$SECONDS beat=$SECONDS quiet=${3:-120} result="${4:-}" told=0
     while sleep 10; do
         n=$(grep -c 'SMOKE ' "${log}" 2>/dev/null || true)
         if [ "${n}" != "${last}" ]; then
             last=${n}
             since=$SECONDS
+        elif [ -n "${result}" ] && grep -qE "${result}" "${log}" 2>/dev/null; then
+            if [ "${told}" = 0 ] && [ $((SECONDS - since)) -ge "${quiet}" ]; then
+                told=1
+                echo "SMOKE $1 watchdog: its result is in; no SMOKE line for ${quiet} s, xcodebuild still finishing: not stopped. cpu: $(cpu) mem: $(mem)" | tee -a "${note}"
+            elif [ $((SECONDS - since)) -ge 600 ]; then
+                echo "SMOKE $1 watchdog: its result is in, but xcodebuild still not finished after 600 s quiet; stopping it. mem: $(mem)" | tee -a "${note}"
+                pkill -f "[x]codebuild test-without-building.*SmokeUITests/$2"
+                return
+            fi
         elif [ $((SECONDS - since)) -ge "${quiet}" ]; then
             echo "SMOKE $1 watchdog: no SMOKE line for ${quiet} s (stuck in the page or in XCUITest); stopping the test. cpu: $(cpu) mem: $(mem)" | tee -a "${note}"
             xcrun simctl io "${udid}" screenshot "${out}/screenshots/$1-stuck.png" >/dev/null 2>&1
@@ -203,26 +216,50 @@ watchdog() { # watchdog <label> <test> [seconds without a SMOKE line, 120]
 # job with nothing kept (46467470331, 46479702064, 46486988963, 46487201165: 1.4–2.4 GB in swap
 # here, then 3–9% free and taps of 10–120 s; the smooth runs had none). 1 GB or more in swap after
 # the restart fails; the free percentage jumps too much (4–68% on one runner) to judge by.
-echo "SMOKE memory before the simulator's restart: $(mem)"
-t=$SECONDS
-xcrun simctl shutdown "${udid}" >/dev/null 2>&1 || true
-killall -9 com.apple.CoreSimulator.CoreSimulatorService >/dev/null 2>&1 || true
-sleep 10
-xcrun simctl boot "${udid}" || echo "::warning::the simulator did not boot again"
-xcrun simctl bootstatus "${udid}" -b >/dev/null
-sleep 20
-swapped=$(sysctl -n vm.swapusage 2>/dev/null | sed -nE 's/.*used = ([0-9]+)(\.[0-9]+)?M.*/\1/p')
-echo "SMOKE memory after the simulator's restart ($((SECONDS - t)) s): $(mem)"
-if [ -n "${swapped}" ] && [ "${swapped}" -ge 1024 ]; then
-    echo "::error::這台 runner 缺記憶體：模擬器重開之後 swap 還有 ${swapped} MB（$(mem)），不是測試或遊戲的問題，請重跑 / this runner is short of memory even after the simulator's restart: run the job again"
-    exit 1
-fi
+# Then again before each part of 按鈕不動 (and its second try) and before the background save, when
+# 1 GB or more is in swap (ceo 2026-12-01: run 46544327523, 7 GB, went 1.7 → 0.5 GB at the restart,
+# part 1 ok, then back to 1.5–2.6 GB and 3–9% free in part 2, a tap of 205 s); under 1 GB, no
+# restart, so a runner with memory to spare (14 GB) loses no time. A runner short even after it:
+# the tests left are not run, the run fails, to be run again; what ran is kept. Each reading into
+# the log and restarts.txt (the Summary).
+short=0
+swap_mb() { sysctl -n vm.swapusage 2>/dev/null | sed -nE 's/.*used = ([0-9]+)(\.[0-9]+)?M.*/\1/p'; }
+note_mem() { echo "SMOKE $1" | tee -a "${out}/restarts.txt"; }
+restart_sim() { # restart_sim <what comes next>; short=1 and status=1 when still 1 GB or more
+    local t=$SECONDS swapped
+    note_mem "memory before the simulator's restart, before $1: $(mem)"
+    xcrun simctl shutdown "${udid}" >/dev/null 2>&1 || true
+    killall -9 com.apple.CoreSimulator.CoreSimulatorService >/dev/null 2>&1 || true
+    sleep 10
+    xcrun simctl boot "${udid}" || echo "::warning::the simulator did not boot again"
+    xcrun simctl bootstatus "${udid}" -b >/dev/null
+    sleep 20
+    swapped=$(swap_mb)
+    note_mem "memory after the simulator's restart, before $1 ($((SECONDS - t)) s): $(mem)"
+    if [ -n "${swapped}" ] && [ "${swapped}" -ge 1024 ]; then
+        echo "::error::這台 runner 缺記憶體：模擬器重開之後 swap 還有 ${swapped} MB（$(mem)），$1 和之後的測試沒有跑；不是測試或遊戲的問題，請重跑 / this runner is short of memory even after the simulator's restart: $1 and the tests after it not run; run the job again"
+        note_mem "short of memory: $1 and the tests after it not run"
+        short=1
+        status=1
+    fi
+}
+relieve() { # relieve <what comes next>: restart_sim when 1 GB or more is in swap, else a line
+    local swapped
+    swapped=$(swap_mb)
+    if [ -n "${swapped}" ] && [ "${swapped}" -ge 1024 ]; then
+        restart_sim "$1"
+    else
+        note_mem "memory before $1: $(mem); no restart (under 1 GB in swap)"
+    fi
+}
+restart_sim "按鈕不動"
 
 # One run of testStableButtons beside its watchdog: stable_run <label> <link> <required> [part];
 # returns xcodebuild's exit; its SMOKE lines (and the watchdog's) in <label>.txt.
 stable_run() {
     local code=0 dog
-    watchdog "$1" testStableButtons &
+    # The result: the page's last line, or none to run (part 1 without parts goes on: not one).
+    watchdog "$1" testStableButtons 120 'STABLE (stable-buttons \{|skipped:|page has no parts: nothing to run)' &
     dog=$!
     run "$1" testStableButtons TEST_RUNNER_STABLE_LINK="$2" TEST_RUNNER_STABLE_REQUIRED="$3" TEST_RUNNER_STABLE_PART="${4:-}" || code=$?
     kill "${dog}" >/dev/null 2>&1 || true
@@ -239,7 +276,9 @@ minutes() { awk -v s=$((SECONDS - $1)) 'BEGIN { printf "%.1f", s / 60 }'; }
 
 # First the tapping side alone, on mobile-diag.js's stand-in (stable=fake): it must always pass.
 code=0
-stable_run stable-self-check mobile-stable-fake 1 || code=$?
+if [ "${short}" = 0 ]; then
+    stable_run stable-self-check mobile-stable-fake 1 || code=$?
+fi
 if [ "${code}" -ne 0 ]; then
     echo "::error::按鈕不動 (stable-self-check): xcodebuild exit ${code}"
     grep -E 'error:|XCTAssert|failed' "${out}/stable-self-check.log" | tail -n 20
@@ -257,17 +296,27 @@ parts=4
 summary=""
 for k in $(seq 1 "${parts}"); do
     label="stable-buttons-${k}"
+    [ "${short}" = 0 ] && relieve "part ${k}"
+    if [ "${short}" = 1 ]; then
+        summary="${summary}part ${k} and after not run (the runner short of memory); "
+        break
+    fi
     t=$SECONDS
     code=0
     stable_run "${label}" "mobile-stable-buttons-${k}" "${required}" "${k}" || code=$?
     note="part ${k} exit ${code} in $(minutes "${t}") min"
     if [ "${code}" -ne 0 ] && ! grep -q 'STABLE stable-buttons {.*"done":true' "${out}/${label}.txt"; then
         echo "SMOKE ${label}: did not get to its end (exit ${code}); once more"
-        t=$SECONDS
-        code=0
-        stable_run "${label}-again" "mobile-stable-buttons-${k}" "${required}" "${k}" || code=$?
-        note="${note}, ran again (第 ${k} 段重跑過): exit ${code} in $(minutes "${t}") min"
-        label="${label}-again"
+        relieve "part ${k} again"
+        if [ "${short}" = 1 ]; then
+            note="${note}, not run again (the runner short of memory)"
+        else
+            t=$SECONDS
+            code=0
+            stable_run "${label}-again" "mobile-stable-buttons-${k}" "${required}" "${k}" || code=$?
+            note="${note}, ran again (第 ${k} 段重跑過): exit ${code} in $(minutes "${t}") min"
+            label="${label}-again"
+        fi
     fi
     summary="${summary}${note}; "
     if [ "${code}" -ne 0 ]; then
@@ -295,20 +344,22 @@ facts() { # facts <label> <test>
     echo "SMOKE facts-$1 text size: $(xcrun simctl ui "${udid}" content_size 2>&1)" >>"${out}/facts.txt"
     cat "${out}/facts-$1.txt" >>"${out}/facts.txt"
 }
-facts app-default testViewFacts
-xcrun simctl terminate "${udid}" com.edwardleeee.wargame >/dev/null 2>&1 || true
-xcrun simctl ui "${udid}" content_size accessibility-extra-extra-extra-large || echo "::warning::could not set the text size"
-facts app-largest-text testViewFacts
-xcrun simctl terminate "${udid}" com.edwardleeee.wargame >/dev/null 2>&1 || true
-xcrun simctl ui "${udid}" content_size large >/dev/null 2>&1 || true
-python3 -m http.server 8765 --bind 127.0.0.1 --directory "${here}/../ios/App/App/public" >/dev/null 2>&1 &
-server=$!
-sleep 2
-xcrun simctl openurl "${udid}" "http://127.0.0.1:8765/index.html" || echo "::warning::could not open Safari"
-sleep 10
-facts safari testViewFactsSafari
-kill "${server}" >/dev/null 2>&1 || true
-cat "${out}/facts.txt"
+if [ "${short}" = 0 ]; then
+    facts app-default testViewFacts
+    xcrun simctl terminate "${udid}" com.edwardleeee.wargame >/dev/null 2>&1 || true
+    xcrun simctl ui "${udid}" content_size accessibility-extra-extra-extra-large || echo "::warning::could not set the text size"
+    facts app-largest-text testViewFacts
+    xcrun simctl terminate "${udid}" com.edwardleeee.wargame >/dev/null 2>&1 || true
+    xcrun simctl ui "${udid}" content_size large >/dev/null 2>&1 || true
+    python3 -m http.server 8765 --bind 127.0.0.1 --directory "${here}/../ios/App/App/public" >/dev/null 2>&1 &
+    server=$!
+    sleep 2
+    xcrun simctl openurl "${udid}" "http://127.0.0.1:8765/index.html" || echo "::warning::could not open Safari"
+    sleep 10
+    facts safari testViewFactsSafari
+    kill "${server}" >/dev/null 2>&1 || true
+    cat "${out}/facts.txt"
+fi
 ls "${out}/screenshots" "${out}/attachments" 2>/dev/null
 
 # The background save (#590, #596; ceo 2026-12-01): testBackgroundTrips, 12 trips away and back and
@@ -317,14 +368,20 @@ ls "${out}/screenshots" "${out}/attachments" 2>/dev/null
 # whether the page got it); app-away within 10 s of Home. Last, so a stuck run loses nothing
 # before it, beside a watchdog of 300 s (a relaunch waits for 繼續上一局 up to 180 s quietly).
 code=0
-watchdog bg-trips testBackgroundTrips 300 &
-dog=$!
-run bg-trips testBackgroundTrips || code=$?
-kill "${dog}" >/dev/null 2>&1 || true
-wait "${dog}" 2>/dev/null || true
-cat "${out}/bg-trips-watchdog.txt" >>"${out}/bg-trips.txt" 2>/dev/null || true
-echo "SMOKE bg-trips: exit ${code}" | tee -a "${out}/bg-trips.txt"
-warn "${out}/bg-trips.txt"
+[ "${short}" = 0 ] && relieve "bg-trips"
+if [ "${short}" = 0 ]; then
+    # The result: its "done" line (with the findings' count).
+    watchdog bg-trips testBackgroundTrips 300 'SMOKE +[0-9.]+s done( *$|, [0-9]+ finding)' &
+    dog=$!
+    run bg-trips testBackgroundTrips || code=$?
+    kill "${dog}" >/dev/null 2>&1 || true
+    wait "${dog}" 2>/dev/null || true
+    cat "${out}/bg-trips-watchdog.txt" >>"${out}/bg-trips.txt" 2>/dev/null || true
+    echo "SMOKE bg-trips: exit ${code}" | tee -a "${out}/bg-trips.txt"
+    warn "${out}/bg-trips.txt"
+else
+    echo "SMOKE bg-trips: not run (the runner short of memory)" | tee -a "${out}/bg-trips.txt"
+fi
 if [ "${code}" -ne 0 ]; then
     echo "::error::the background save (bg-trips): xcodebuild exit ${code}"
     grep -E 'FINDING|error:|XCTAssert' "${out}/bg-trips.log" | tail -n 30
@@ -348,6 +405,12 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             echo '```'
             echo
         fi
+        echo "The runner's memory before each part and the background save (restarts.txt):"
+        echo
+        echo '```'
+        cat "${out}/restarts.txt" 2>/dev/null
+        echo '```'
+        echo
         echo "xcodebuild test exit ${status}, $((SECONDS - start)) s. Steps (seconds from the app's first launch):"
         echo
         echo '```'
