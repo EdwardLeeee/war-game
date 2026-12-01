@@ -363,6 +363,9 @@ if [ "${short}" = 0 ]; then
     sleep 10
     facts safari testViewFactsSafari
     kill "${server}" >/dev/null 2>&1 || true
+    # Safari closed once measured (ceo 2026-12-01): left open it kept about 316 MB through the
+    # background save (runs 46563868824, 46555926239), which does not use it.
+    xcrun simctl terminate "${udid}" com.apple.mobilesafari >/dev/null 2>&1 || true
     cat "${out}/facts.txt"
 fi
 ls "${out}/screenshots" "${out}/attachments" 2>/dev/null
