@@ -513,10 +513,12 @@ function expectedPick(list: Awaited<ReturnType<typeof farmers>>, kindOf: Map<num
 }
 
 /** The node ＋ should send to: the nearest of this kind within 10 cells of the building (ties: lower id). */
-function expectedNode(nodes: { id: number; kind: number; cx: number; cy: number; amount: number }[], b: Building, kind: number) {
+/** The node + sends to: the nearest within 10 cells whose load comes back to `b`, not to one of `others` (ceo 2026-12-01). */
+function expectedNode(nodes: { id: number; kind: number; cx: number; cy: number; amount: number }[], b: Building, kind: number, others: readonly Building[]) {
+  const ours = (at: { x: number; y: number }) => others.every((o) => toFootprint(at, b) < toFootprint(at, o) || (toFootprint(at, b) === toFootprint(at, o) && b.id < o.id));
   return (
     nodes
-      .filter((n) => n.kind === kind && n.amount > 0)
+      .filter((n) => n.kind === kind && n.amount > 0 && ours({ x: n.cx + 0.5, y: n.cy + 0.5 }))
       .map((n) => ({ n, d: toFootprint({ x: n.cx + 0.5, y: n.cy + 0.5 }, b) }))
       .filter((e) => e.d <= 10)
       .sort((a, c) => a.d - c.d || a.n.id - c.n.id)[0]?.n ?? null
@@ -584,7 +586,7 @@ test("點伐木場、糧倉派村民（D-066）：寫附近有幾名在採，送
   await shot(page, info, "depot-lumber-camp");
   // ＋ at the camp: idle first, else the nearest gathering something else; to the tree nearest the camp.
   const who = expectedPick(list, kindOf, camp, 0);
-  const tree = expectedNode(nodes, camp, 0);
+  const tree = expectedNode(nodes, camp, 0, [city]);
   expect(who !== null && tree !== null, "someone to send, a tree near the camp").toBe(true);
   await panel.getByRole("button", { name: "多派 1 名村民採木" }).tap();
   await expect.poll(() => lastSent(page)).toMatchObject({ c: "gather", u: [who], node: tree?.id });
@@ -595,11 +597,11 @@ test("點伐木場、糧倉派村民（D-066）：寫附近有幾名在採，送
   await expect(sentWord).toHaveCount(0, { timeout: 1000 });
   await expect(panel.locator(".depot-count")).toHaveText(/^附近有 \d+ 名村民在採糧$/);
   await shot(page, info, "depot-granary");
-  // The granary: food, no farms yet, so berries within reach or 先蓋農田.
+  // The granary: food, no farms yet, so its own berries within reach (not the city's), or 這座糧倉附近沒有空田.
   const mark = (await page.evaluate(() => window.__proto?.game?.sent() ?? [])).length;
   await panel.getByRole("button", { name: "多派 1 名村民採糧" }).tap();
-  const berries = expectedNode(nodes, granary, 2);
-  if (berries === null) await expect(page.getByRole("status").filter({ hasText: "附近沒有空田，先蓋農田" })).toBeVisible();
+  const berries = expectedNode(nodes, granary, 2, [city]);
+  if (berries === null) await expect(page.getByRole("status").filter({ hasText: "這座糧倉附近沒有空田" })).toBeVisible();
   else await expect.poll(async () => (await page.evaluate(() => window.__proto?.game?.sent() ?? [])).slice(mark)).toMatchObject([{ c: "gather", node: berries.id }]);
   // －at the camp: of those gathering for it, the farthest from it lets go, back to the economy.
   const far = [...campWorkers].sort((a, c) => toFootprint({ x: c.fx, y: c.fy }, camp) - toFootprint({ x: a.fx, y: a.fy }, camp) || c.id - a.id)[0];
