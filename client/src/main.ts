@@ -36,7 +36,7 @@ import type { AstcSample } from "./lab/astc.ts";
 import { canGoOn, continueLabel, failureText, openSaveDb, progressText, type SavedGame, SaveStore, SCREEN_LOST_TEXT, SCREEN_VERSION, screenUsable, UPDATED_TEXT } from "./save/save.ts";
 import { AI_DIFFICULTIES, type AiDifficulty, BUILDING_STRIDE, MAP_MODES, type MapMode, MAX_TICKS, PROTOCOL_VERSION, type ScenarioName, TICKS_PER_SECOND, UNIT_STRIDE } from "./sim.ts";
 import { createStage, gpu, gpuLimits, hasAstc } from "./stage.ts";
-import { battlefieldRes, setBattlefieldRes } from "./battlefield-res.ts";
+import { resFor, setBattlefieldRes } from "./battlefield-res.ts";
 import { applyTheme, loadTheme } from "./theme.ts";
 import { tickRateText } from "./ui/controls.ts";
 import { applyFormalUi, FORMAL_UI_DEFAULT, formalUi } from "./ui/formal.ts";
@@ -163,7 +163,7 @@ const isSideGame = (g: Game | null): boolean => isTutorial(g) || g?.measureGame 
 /** The canvas, made the first time a game starts; its renders timed while a start is measured. */
 async function stage(): Promise<Application> {
   if (app !== null) return app;
-  const a = await createStage($("stage"), battlefieldRes(params.res === 2));
+  const a = await createStage($("stage"), resFor(params.res));
   const renderer = a.renderer as unknown as { render: (...args: unknown[]) => unknown };
   const render = renderer.render.bind(renderer);
   // The first render with the battlefield ends the measurement: its pictures go to the GPU then.
@@ -813,7 +813,7 @@ const groundCacheSwitched = params.test
 const resHook = params.test
   ? {
       device: window.devicePixelRatio,
-      now: () => app?.renderer.resolution ?? battlefieldRes(params.res === 2),
+      now: () => app?.renderer.resolution ?? resFor(params.res),
       set: (two: boolean) => {
         if (app !== null) setBattlefieldRes(app, two);
       },
