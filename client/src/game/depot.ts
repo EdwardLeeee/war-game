@@ -9,7 +9,10 @@
 // +: one at a time; idle villagers first, then those gathering another resource, nearest to
 // the depot first. Never those on the crystal vein (sent there by hand only, GDD §4) or building
 // or repairing. Wood, gold and crystal go to the nearest tree, gold mine or crystal vein within
-// DEPOT_REACH of the depot; food to the nearest farm nobody works, else berries.
+// DEPOT_REACH of the depot; food to the nearest farm nobody works, else berries. Food, wood and gold
+// only where this depot is the nearest one taking it (ceo 2026-12-01: a granary by the main city sent
+// its villager to a field nearer the main city, counted there, and its own count never moved — on the
+// real simulation, client's probe on main 64e7d5be); none such: nobody goes, and it says so.
 // −: the one gathering here farthest from the depot (ceo 2026-10-07).
 // The mine's 晶 row (the user 2026-10-20: 「礦場目前不能把村民叫過去採集晶礦，要修一下」): its +
 // is a player's own order like a tap on the vein, so the economy ratio leaves the villager there.
@@ -120,13 +123,17 @@ export interface DepotFarm {
 export type SendTarget = { node: number } | { farm: number } | { error: string };
 
 const NODE_FOR: Partial<Record<Resource, number>> = { [Resource.Wood]: NodeKind.Tree, [Resource.Gold]: NodeKind.GoldMine, [Resource.Crystal]: NodeKind.CrystalVein };
-const NOTHING_NEAR: Partial<Record<Resource, string>> = { [Resource.Wood]: "附近沒有樹", [Resource.Gold]: "附近沒有金礦", [Resource.Crystal]: "附近沒有晶脈" };
-export const NO_FARM_TEXT = "附近沒有空田，先蓋農田";
+// One depot row each: food the granary's, wood the lumber camp's, gold and crystal the mine's (the main city has none, D-070).
+const NOTHING_NEAR: Partial<Record<Resource, string>> = { [Resource.Wood]: "這座伐木場附近沒有樹", [Resource.Gold]: "這座礦場附近沒有金礦", [Resource.Crystal]: "附近沒有晶脈" };
+export const NO_FARM_TEXT = "這座糧倉附近沒有空田";
 
 /** Where + sends a villager to gather `resource` for this depot: the nearest within DEPOT_REACH (ties: lower id). */
-export function sendTarget(depot: Depot, resource: Resource, nodes: readonly DepotNode[], farms: readonly DepotFarm[]): SendTarget {
+export function sendTarget(depot: Depot, resource: Resource, nodes: readonly DepotNode[], farms: readonly DepotFarm[], depots: readonly Depot[]): SendTarget {
+  // Crystal keeps going where it may, the message saying where it goes (crystalSentText; the user 2026-10-20).
+  const ours = (p: { x: number; y: number }) => resource === Resource.Crystal || depotFor(p, resource, depots) === depot.id;
   const nearest = <T extends { id: number }>(list: T[], at: (t: T) => { x: number; y: number }): T | null =>
     list
+      .filter((t) => ours(at(t)))
       .map((t) => ({ t, d: toFootprint(at(t), depot) }))
       .filter((e) => e.d <= DEPOT_REACH)
       .sort((a, b) => a.d - b.d || a.t.id - b.t.id)[0]?.t ?? null;
