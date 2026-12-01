@@ -341,6 +341,140 @@
       next();
     }, 500);
   };
+  // The gestures' stand-in (stable=gestures; ceo 2026-12-01: the 走一遍 page will ask for more than
+  // taps): the same line as client's 按鈕不動 page, with next.how (SmokeUITests.Next's rules), over
+  // a surface that takes every pointer. Each gesture is judged by the game's own lines (client/src/
+  // tuning.ts and input/gestures.ts, client 2026-12-01): a tap under LONG_PRESS_MS 350 and within
+  // TAP_SLOP_PX 10; two taps let go within DOUBLE_TAP_MS 300 and DOUBLE_TAP_SLOP_PX 30; a long press
+  // held over 350 and within 10; a drag moved over 10, its hold under 350 (the camera's) or over it
+  // (a box); a pinch, two fingers at once, their distance the asked way. Each one's press times
+  // and moves are kept in "got", to set against those lines.
+  const fakeGestures = () => {
+    const line = document.createElement("div");
+    line.style.cssText =
+      "position:fixed;left:2px;bottom:40px;z-index:2147483647;pointer-events:none;font:9px/1.2 monospace;color:#fff;background:rgba(0,0,0,.55);padding:1px 3px;max-width:70vw";
+    const surface = document.createElement("div");
+    surface.style.cssText = "position:fixed;inset:0;z-index:2147483646;touch-action:none;background:rgba(40,60,90,.25)";
+    document.body.append(surface, line);
+    const cx = Math.round(innerWidth / 2);
+    const cy = Math.round(innerHeight / 2);
+    const asks = [
+      { id: "tap", how: "tap", x: 320, y: 180 },
+      { id: "double", how: "double", x: 480, y: 180 },
+      { id: "long", how: "long", x: 640, y: 180, hold: 600 },
+      { id: "drag", how: "drag", x: 250, y: 300, x2: 650, y2: 320, hold: 0, ms: 300 },
+      { id: "box", how: "drag", x: 300, y: 150, x2: 560, y2: 330, hold: 600, ms: 300 },
+      { id: "pinch-out", how: "pinch", x: cx, y: cy, scale: 2, ms: 500 },
+      { id: "pinch-in", how: "pinch", x: cx, y: cy, scale: 0.5, ms: 500 },
+    ];
+    const s = { step: 0, total: asks.length, next: null, miss: 0, misses: [], got: [], done: false, ok: false };
+    let seq = 0;
+    let presses = [];
+    const live = new Map();
+    let quiet = 0;
+    const publish = () => put(line, `stable-buttons ${JSON.stringify(s)}`);
+    const next = () => {
+      presses = [];
+      if (s.step >= asks.length) {
+        s.next = null;
+        s.done = true;
+        s.ok = s.miss === 0;
+      } else {
+        seq += 1;
+        s.next = { ...asks[s.step], seq };
+      }
+      publish();
+    };
+    const near = (ax, ay, bx, by, px) => Math.hypot(ax - bx, ay - by) <= px;
+    const ms = (p) => Math.round(p.t - p.t0);
+    const judge = (a, ps) => {
+      const one = ps[0];
+      const got = {
+        id: a.id,
+        presses: ps.map((p) => ({ ms: ms(p), moved: Math.round(p.moved), held: p.firstMove === null ? null : Math.round(p.firstMove - p.t0), from: [Math.round(p.x0), Math.round(p.y0)], to: [Math.round(p.x), Math.round(p.y)], up: p.up })),
+      };
+      const why = [];
+      const atOnce = ps.length === 0 ? 0 : Math.max(...ps.map((p) => ps.filter((q) => q.t0 <= p.t0 && q.t >= p.t0).length));
+      if (ps.length === 0) why.push("nothing came");
+      else if (a.how === "tap") {
+        if (ps.length !== 1) why.push(`${ps.length} presses`);
+        else if (!(ms(one) < 350 && one.moved <= 10 && near(one.x0, one.y0, a.x, a.y, 20))) why.push("not a tap");
+      } else if (a.how === "double") {
+        if (ps.length !== 2) why.push(`${ps.length} presses`);
+        else {
+          got.apart = Math.round(ps[1].t - ps[0].t);
+          if (!ps.every((p) => ms(p) < 350 && p.moved <= 10 && near(p.x0, p.y0, a.x, a.y, 20))) why.push("a press not a tap");
+          if (got.apart > 300 || !near(ps[0].x, ps[0].y, ps[1].x, ps[1].y, 30)) why.push(`let go ${got.apart} ms apart`);
+        }
+      } else if (a.how === "long") {
+        if (ps.length !== 1) why.push(`${ps.length} presses`);
+        else if (!(ms(one) > 350 && one.moved <= 10 && near(one.x0, one.y0, a.x, a.y, 20))) why.push("not a long press");
+      } else if (a.how === "drag") {
+        if (ps.length !== 1) why.push(`${ps.length} presses`);
+        else {
+          if (!(one.moved > 10 && near(one.x0, one.y0, a.x, a.y, 20) && near(one.x, one.y, a.x2, a.y2, 20))) why.push("not from and to the asked places");
+          const held = one.firstMove === null ? ms(one) : one.firstMove - one.t0;
+          if ((a.hold ?? 0) > 350 ? held <= 350 : held >= 350) why.push(`held ${Math.round(held)} ms before moving`);
+        }
+      } else if (a.how === "pinch") {
+        if (ps.length !== 2 || atOnce < 2) why.push(`${ps.length} presses, ${atOnce} at once`);
+        else {
+          const d0 = Math.hypot(ps[0].x0 - ps[1].x0, ps[0].y0 - ps[1].y0);
+          const d1 = Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y);
+          got.ratio = Math.round((d1 / Math.max(d0, 1)) * 100) / 100;
+          got.centre = [Math.round((ps[0].x0 + ps[1].x0) / 2), Math.round((ps[0].y0 + ps[1].y0) / 2)];
+          if (a.scale > 1 ? got.ratio < 1.2 : got.ratio > 0.83) why.push(`fingers ${got.ratio}× apart`);
+        }
+      }
+      got.ok = why.length === 0;
+      if (!got.ok) {
+        s.miss += 1;
+        s.misses.push(`${a.id}: ${why.join(", ")}`);
+      }
+      s.got.push(got);
+    };
+    const finish = () => {
+      judge(asks[s.step], presses);
+      s.step += 1;
+      s.next = null;
+      publish();
+      setTimeout(next, 1000);
+    };
+    surface.addEventListener("pointerdown", (e) => {
+      if (s.next === null) return;
+      const p = { x0: e.clientX, y0: e.clientY, t0: e.timeStamp, x: e.clientX, y: e.clientY, t: e.timeStamp, up: false, moved: 0, firstMove: null };
+      live.set(e.pointerId, p);
+      presses.push(p);
+      clearTimeout(quiet);
+    });
+    surface.addEventListener("pointermove", (e) => {
+      const p = live.get(e.pointerId);
+      if (p === undefined) return;
+      p.x = e.clientX;
+      p.y = e.clientY;
+      p.t = e.timeStamp;
+      p.moved = Math.max(p.moved, Math.hypot(p.x - p.x0, p.y - p.y0));
+      if (p.firstMove === null && p.moved > 10) p.firstMove = e.timeStamp;
+    });
+    const up = (e) => {
+      const p = live.get(e.pointerId);
+      if (p === undefined) return;
+      p.x = e.clientX;
+      p.y = e.clientY;
+      p.t = e.timeStamp;
+      p.up = e.type === "pointerup";
+      live.delete(e.pointerId);
+      if (live.size > 0 || s.next === null) return;
+      // All fingers off: 700 ms more without a press and the gesture is over (a double tap's second
+      // press comes well within it).
+      clearTimeout(quiet);
+      quiet = setTimeout(finish, 700);
+    };
+    surface.addEventListener("pointerup", up);
+    surface.addEventListener("pointercancel", up);
+    publish();
+    setTimeout(next, 1500);
+  };
   const start = () => {
     // The way into client's 按鈕不動 page (client/src/lab/stable-buttons.ts; ceo 2026-11-27) for
     // SmokeUITests.testStableButtons, which cannot type a URL into the web view: a small link at the
@@ -358,6 +492,8 @@
       // checked by "art" on the diag line.
       ["mobile-art-off", "#art-off", 194],
       ["mobile-art-default", "#art-default", 226],
+      // The gestures' stand-in (fakeGestures above), checked by smoke.sh like stable=fake.
+      ["mobile-stable-gestures", "./?test=1&mock=1&stable=gestures", 258],
     ].map(([name, href, top]) => {
       const a = document.createElement("a");
       a.id = a.textContent = name;
@@ -385,6 +521,7 @@
     showLink();
     document.body.append(box, view, probes, ...links);
     if (new URLSearchParams(location.search).get("stable") === "fake") fakeStable();
+    if (new URLSearchParams(location.search).get("stable") === "gestures") fakeGestures();
     show();
     put(view, `mobile-view ${JSON.stringify(facts())}`);
     setInterval(() => {
