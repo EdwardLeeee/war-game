@@ -90,10 +90,18 @@ jobs:
   ios:
     needs: preflight
     runs-on: macos-latest
-    timeout-minutes: 90
+    # As mobile-pr.yml's ios job: the smoke test with the background save's trips and 按鈕不動 in parts.
+    timeout-minutes: 120
     env:
       WEB: ${{ needs.preflight.outputs.web }}
     steps:
+      # The runner's memory as the job starts (ceo 2026-12-01), to see whether a runner short of it
+      # is different from the start: its RAM, swap in use and the free percentage. Never fails.
+      - name: Runner memory at the start
+        run: |
+          echo "RAM: $(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1048576 )) MB"
+          sysctl vm.swapusage || true
+          memory_pressure 2>/dev/null | tail -n 1 || true
       # The web commit's tree, then mobile/ from this run's ref over it.
       - uses: actions/checkout@v7
         with:
