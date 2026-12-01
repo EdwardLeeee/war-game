@@ -344,7 +344,7 @@ spike_bg() { # spike_bg <label> <美術: off|default> <(b): 1|0>
 # SPIKE res (ceo 2026-12-01; client #609: ?test=1&res=0.5 draws the battlefield's canvas at 0.5,
 # the page and its buttons as ever): one part, res=0.5 against as built (2), twice in turn, on one
 # runner; this branch's part is SPIKE_PART (mobile/res-spike-3, -4).
-SPIKE_PART=3
+SPIKE_PART=4
 spike_part "p${SPIKE_PART}-r05" "mobile-stable-buttons-${SPIKE_PART}-r05" "${SPIKE_PART}"
 spike_part "p${SPIKE_PART}-r2" "mobile-stable-buttons-${SPIKE_PART}" "${SPIKE_PART}"
 spike_part "p${SPIKE_PART}-r05b" "mobile-stable-buttons-${SPIKE_PART}-r05" "${SPIKE_PART}"
