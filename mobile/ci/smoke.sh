@@ -534,6 +534,14 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
         cat "${out}/restarts.txt" 2>/dev/null
         echo '```'
         echo
+        # Each test's count of timed-out UI queries let pass in its waits (ceo 2026-12-02), and
+        # how long the main test's game took to open.
+        echo "UI queries timed out in waits, by test; the game's opening:"
+        echo
+        echo '```'
+        grep -ohE "UI queries timed out [0-9]+ time\(s\) in .*|WARNING: UI queries timed out .*|the game opened: .*" "${out}"/*.txt 2>/dev/null | sort | uniq -c
+        echo '```'
+        echo
         echo "xcodebuild test exit ${status}, $((SECONDS - start)) s. Steps (seconds from the app's first launch):"
         echo
         echo '```'

@@ -45,6 +45,16 @@ final class SmokeUITests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
     }
 
+    /// Each test ends saying how many timed-out UI queries it let pass (record(_:)); over 10, a
+    /// WARNING too: the runner itself may be unfit (ceo 2026-12-02). smoke.sh lists these lines.
+    override func tearDown() {
+        log("UI queries timed out \(queryTimeouts) time(s) in \(name)")
+        if queryTimeouts > 10 {
+            log("WARNING: UI queries timed out \(queryTimeouts) times in \(name): the runner may be unfit (at \(epochMs()))")
+        }
+        super.tearDown()
+    }
+
     private func log(_ what: String) {
         print(String(format: "SMOKE %6.1fs %@", Date().timeIntervalSince(t0), what))
     }
@@ -54,11 +64,13 @@ final class SmokeUITests: XCTestCase {
     /// opening a game with the real art on a 7 GB runner; #616's bg-trips): the runner's, not the
     /// app's or the test's. Not a failure: a WARNING with the time (smoke.sh adds the runner's
     /// memory then, by "(at <ms>)"), counted; the wait it came in goes on (waitLong) until its own
-    /// time is up (ceo 2026-12-02). Every other issue as XCTest records it.
+    /// time is up (ceo 2026-12-02). Only within a wait (waitLong, waitForGameTime: `waiting` > 0);
+    /// anywhere else, and every other issue, as XCTest records it.
     private var queryTimeouts = 0
+    private var waiting = 0
     override func record(_ issue: XCTIssue) {
         let d = issue.compactDescription
-        if d.contains("Timed out while evaluating UI query") || d.contains("Failed to get matching snapshots") {
+        if waiting > 0 && (d.contains("Timed out while evaluating UI query") || d.contains("Failed to get matching snapshots")) {
             queryTimeouts += 1
             print(String(format: "SMOKE %6.1fs WARNING: UI query timed out (%d so far): %@ (at %lld)",
                          Date().timeIntervalSince(t0), queryTimeouts, String(d.prefix(140)), epochMs()))
@@ -70,6 +82,8 @@ final class SmokeUITests: XCTestCase {
     /// waitForExistence that a timed-out UI query does not end early: asked again 3 s later, until
     /// `timeout` is up (a plain wait that runs out ends it).
     private func waitLong(_ e: XCUIElement, timeout: TimeInterval) -> Bool {
+        waiting += 1
+        defer { waiting -= 1 }
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
             let before = queryTimeouts
@@ -139,6 +153,9 @@ final class SmokeUITests: XCTestCase {
     /// Waits until the HUD's game time reaches `seconds`, closing any 知道了 dialog on the way
     /// and saying when the clock stops; the last time seen (-1: no clock at all).
     private func waitForGameTime(_ seconds: Int, timeout: TimeInterval) -> Int {
+        // A wait: a timed-out UI query in it is let pass (record(_:)), the clock read again.
+        waiting += 1
+        defer { waiting -= 1 }
         var last = -1
         var since = Date()
         var stalled = false
@@ -748,6 +765,7 @@ final class SmokeUITests: XCTestCase {
         }
         var clockAfter = -1.0
         let clockBy = Date().addingTimeInterval(60)
+        waiting += 1
         while Date() < clockBy {
             if gameSeconds() != nil {
                 clockAfter = Date().timeIntervalSince(tapped)
@@ -755,6 +773,7 @@ final class SmokeUITests: XCTestCase {
             }
             usleep(500_000)
         }
+        waiting -= 1
         let openedIn = String(format: "the game opened: 開局提示 %.1f s, the game time first read %.1f s after 開始 (-1: never)", hintAfter, clockAfter)
         log(openedIn)
 
@@ -826,7 +845,6 @@ final class SmokeUITests: XCTestCase {
         checkDiag("after going on")
 
         log(openedIn)
-        if queryTimeouts > 0 { log("UI queries timed out \(queryTimeouts) time(s) in this test") }
         log(findings.isEmpty ? "done" : "done, \(findings.count) finding(s)")
         for f in findings { log("FINDING: \(f)") }
         if !findings.isEmpty {
