@@ -49,6 +49,37 @@ final class SmokeUITests: XCTestCase {
         print(String(format: "SMOKE %6.1fs %@", Date().timeIntervalSince(t0), what))
     }
 
+    /// XCUITest's "Failed to get matching snapshots: Timed out while evaluating UI query" (the app
+    /// too busy to answer its accessibility tree: release run 46713336800's main test at 258 s,
+    /// opening a game with the real art on a 7 GB runner; #616's bg-trips): the runner's, not the
+    /// app's or the test's. Not a failure: a WARNING with the time (smoke.sh adds the runner's
+    /// memory then, by "(at <ms>)"), counted; the wait it came in goes on (waitLong) until its own
+    /// time is up (ceo 2026-12-02). Every other issue as XCTest records it.
+    private var queryTimeouts = 0
+    override func record(_ issue: XCTIssue) {
+        let d = issue.compactDescription
+        if d.contains("Timed out while evaluating UI query") || d.contains("Failed to get matching snapshots") {
+            queryTimeouts += 1
+            print(String(format: "SMOKE %6.1fs WARNING: UI query timed out (%d so far): %@ (at %lld)",
+                         Date().timeIntervalSince(t0), queryTimeouts, String(d.prefix(140)), epochMs()))
+            return
+        }
+        super.record(issue)
+    }
+
+    /// waitForExistence that a timed-out UI query does not end early: asked again 3 s later, until
+    /// `timeout` is up (a plain wait that runs out ends it).
+    private func waitLong(_ e: XCUIElement, timeout: TimeInterval) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            let before = queryTimeouts
+            if e.waitForExistence(timeout: max(1, end.timeIntervalSinceNow)) { return true }
+            if queryTimeouts == before { return false }
+            sleep(3)
+        }
+        return false
+    }
+
     private func shot(_ name: String) {
         let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         a.name = name
@@ -254,7 +285,7 @@ final class SmokeUITests: XCTestCase {
         let part = Int(env["STABLE_PART"] ?? "")
         app.launch()
         let link = app.links[which].firstMatch
-        if !link.waitForExistence(timeout: 180) { throw stop("no \(which) link on the start screen") }
+        if !waitLong(link, timeout: 180) { throw stop("no \(which) link on the start screen") }
         link.tap()
         log("opened \(which)")
         let line = first(.staticText, "label BEGINSWITH %@", "stable-buttons ")
@@ -603,7 +634,7 @@ final class SmokeUITests: XCTestCase {
         app.launch()
         log("launched")
         let start = app.buttons["開始"].firstMatch
-        if !start.waitForExistence(timeout: 180) { throw stop("開始 never appeared") }
+        if !waitLong(start, timeout: 180) { throw stop("開始 never appeared") }
         // 美術 off for this game (ceo 2026-12-01; mobile-diag.js's link): the background save has no
         // use for it, and on a 7 GB runner it ran short of memory. With smoke.sh's services removed
         // too, swap at most 0.6–1.5 GB against 2.1–4.4 GB, three pairs on one runner each (runs
@@ -613,7 +644,7 @@ final class SmokeUITests: XCTestCase {
         start.tap()
         log("tapped 開始")
         let ok = app.buttons["知道了"].firstMatch
-        if ok.waitForExistence(timeout: 240) { ok.tap() }
+        if waitLong(ok, timeout: 240) { ok.tap() }
         let early = waitForGameTime(70, timeout: 300)
         if early < 70 { throw stop("the game time never passed 1:10 (last seen \(early) s)") }
 
@@ -649,7 +680,7 @@ final class SmokeUITests: XCTestCase {
             app.terminate()
             app.launch()
             let goOn = first(.button, "label BEGINSWITH %@", "繼續上一局")
-            if !goOn.waitForExistence(timeout: 180) {
+            if !waitLong(goOn, timeout: 180) {
                 findings.append("kill \(k + 1): no 繼續上一局")
                 throw stop(findings.joined(separator: "\n"))
             }
@@ -693,23 +724,39 @@ final class SmokeUITests: XCTestCase {
         app.launch()
         log("launched")
         let start = app.buttons["開始"].firstMatch
-        if !start.waitForExistence(timeout: 180) { throw stop("開始 never appeared") }
+        if !waitLong(start, timeout: 180) { throw stop("開始 never appeared") }
         log("start screen")
         shot("01-start-screen")
         checkDiag("on the start screen")
         if first(.button, "label BEGINSWITH %@", "繼續上一局").exists { findings.append("a fresh install already offers 繼續上一局") }
 
-        // 2. A game: 開局提示 (D-044) pauses it until 知道了.
+        // 2. A game: 開局提示 (D-044) pauses it until 知道了. How long the game took to open (ceo
+        // 2026-12-02: 開始 to 開局提示, which comes once the game is drawn with its art, and to the
+        // first game time read), logged now and again at the end.
         start.tap()
+        let tapped = Date()
         log("tapped 開始")
         let ok = app.buttons["知道了"].firstMatch
-        if ok.waitForExistence(timeout: 240) {
+        var hintAfter = -1.0
+        if waitLong(ok, timeout: 240) {
+            hintAfter = Date().timeIntervalSince(tapped)
             shot("02-town-hint")
             ok.tap()
-            log("closed 開局提示")
+            log(String(format: "closed 開局提示 (it came %.1f s after 開始)", hintAfter))
         } else {
             log("no 開局提示 within 240 s")
         }
+        var clockAfter = -1.0
+        let clockBy = Date().addingTimeInterval(60)
+        while Date() < clockBy {
+            if gameSeconds() != nil {
+                clockAfter = Date().timeIntervalSince(tapped)
+                break
+            }
+            usleep(500_000)
+        }
+        let openedIn = String(format: "the game opened: 開局提示 %.1f s, the game time first read %.1f s after 開始 (-1: never)", hintAfter, clockAfter)
+        log(openedIn)
 
         // 3a. Away and back, not killed (D-163, the background save): the page's live log says
         // whether "hidden" came, how long the page ran and when the save landed.
@@ -754,7 +801,7 @@ final class SmokeUITests: XCTestCase {
         app.launch()
         log("launched again")
         let goOn = first(.button, "label BEGINSWITH %@", "繼續上一局")
-        if !goOn.waitForExistence(timeout: 180) { throw stop("no 繼續上一局 after opening again") }
+        if !waitLong(goOn, timeout: 180) { throw stop("no 繼續上一局 after opening again") }
         let opened = checkDiag("after opening again")
         // Read before the tap: the button is gone after it.
         let offered = goOn.label
@@ -778,6 +825,8 @@ final class SmokeUITests: XCTestCase {
         shot("05-continued")
         checkDiag("after going on")
 
+        log(openedIn)
+        if queryTimeouts > 0 { log("UI queries timed out \(queryTimeouts) time(s) in this test") }
         log(findings.isEmpty ? "done" : "done, \(findings.count) finding(s)")
         for f in findings { log("FINDING: \(f)") }
         if !findings.isEmpty {
