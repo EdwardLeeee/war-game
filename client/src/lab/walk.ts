@@ -287,12 +287,14 @@ function pinchBox(): DOMRect | null {
     box.style.cssText = "position:fixed;pointer-events:none;z-index:1;outline:1px dashed rgba(255,255,255,0.25)";
     document.body.appendChild(box);
   }
-  // The largest of these, centred a little above the middle, with only the battlefield under its corners and middle.
+  // The largest of these, centred a little above the middle, with only the battlefield under its corners and middle. Not
+  // under 300 × 160: closing, XCUITest's fingers start some 10 px in from its corners (mobile's run 46714328133), and a
+  // smaller box leaves too little to measure.
   for (const [w, h] of [
     [360, 200],
+    [340, 190],
     [320, 180],
-    [280, 160],
-    [240, 140],
+    [300, 160],
   ]) {
     const left = Math.round(innerWidth / 2 - w / 2);
     const top = Math.round(innerHeight / 2 - h / 2 - 15);

@@ -13,7 +13,9 @@
 // only where this depot is the nearest one taking it (ceo 2026-12-01: a granary by the main city sent
 // its villager to a field nearer the main city, counted there, and its own count never moved — on the
 // real simulation, client's probe on main 64e7d5be); none such: nobody goes, and it says so.
-// −: the one gathering here farthest from the depot (ceo 2026-10-07).
+// −: the one gathering here farthest from the depot (ceo 2026-10-07), sent to gather what 經濟分配 is shortest of
+// besides this resource (the user 2026-12-02, A: given back to the ratio, it was often sent straight back here, and the
+// count never moved); takeTarget.
 // The mine's 晶 row (the user 2026-10-20: 「礦場目前不能把村民叫過去採集晶礦，要修一下」): its +
 // is a player's own order like a tap on the vein, so the economy ratio leaves the villager there.
 
@@ -126,6 +128,53 @@ const NODE_FOR: Partial<Record<Resource, number>> = { [Resource.Wood]: NodeKind.
 // One depot row each: food the granary's, wood the lumber camp's, gold and crystal the mine's (the main city has none, D-070).
 const NOTHING_NEAR: Partial<Record<Resource, string>> = { [Resource.Wood]: "這座伐木場附近沒有樹", [Resource.Gold]: "這座礦場附近沒有金礦", [Resource.Crystal]: "附近沒有晶脈" };
 export const NO_FARM_TEXT = "這座糧倉附近沒有空田";
+
+/** The resources 經濟分配 shares out, in its order (sim economy.ts). */
+const SHARED = [Resource.Food, Resource.Wood, Resource.Gold] as const;
+
+/**
+ * － (the user 2026-12-02 chose A, 「派去別種最缺的資源」): where the one let go from `from` gathers instead, by hand. Of
+ * food, wood and gold but `from`, the furthest below its share of the economy ratio (`ratio`, percent), as the simulation
+ * hands out idle villagers (economy.ts: ratio × all its villagers − 100 × those on it, the most first; ties: the lower),
+ * the first with somewhere to go: food the nearest farm nobody works, else berries; wood the nearest tree; gold the nearest
+ * gold mine (ties: lower id). Null: nowhere (then he is given back to the ratio, `release`, as before).
+ */
+export function takeTarget(
+  who: { x: number; y: number },
+  from: Resource,
+  ratio: readonly number[],
+  workers: readonly Worker[],
+  nodes: readonly DepotNode[],
+  farms: readonly DepotFarm[],
+): { resource: Resource; to: { node: number } | { farm: number } } | null {
+  const count = SHARED.map((r) => workers.filter((w) => w.gathers === r).length);
+  const total = count.reduce((a, b) => a + b, 0) + workers.filter((w) => w.idle && !w.busy && w.gathers === null).length;
+  const order = SHARED.filter((r) => r !== from).sort((a, b) => (ratio[b] ?? 0) * total - 100 * count[b] - ((ratio[a] ?? 0) * total - 100 * count[a]) || a - b);
+  const far = (p: { x: number; y: number }) => Math.hypot(p.x - who.x, p.y - who.y);
+  const nearest = <T extends { id: number }>(list: T[], at: (t: T) => { x: number; y: number }): T | null => list.sort((a, b) => far(at(a)) - far(at(b)) || a.id - b.id)[0] ?? null;
+  const nodeAt = (n: DepotNode) => ({ x: n.cx + 0.5, y: n.cy + 0.5 });
+  for (const r of order) {
+    if (r === Resource.Food) {
+      const farm = nearest(
+        farms.filter((f) => !f.taken),
+        (f) => ({ x: f.cx + f.size / 2, y: f.cy + f.size / 2 }),
+      );
+      if (farm !== null) return { resource: r, to: { farm: farm.id } };
+      const berries = nearest(
+        nodes.filter((n) => n.kind === NodeKind.Berries && n.amount > 0),
+        nodeAt,
+      );
+      if (berries !== null) return { resource: r, to: { node: berries.id } };
+      continue;
+    }
+    const node = nearest(
+      nodes.filter((n) => n.kind === NODE_FOR[r] && n.amount > 0),
+      nodeAt,
+    );
+    if (node !== null) return { resource: r, to: { node: node.id } };
+  }
+  return null;
+}
 
 /** Where + sends a villager to gather `resource` for this depot: the nearest within DEPOT_REACH (ties: lower id). */
 export function sendTarget(depot: Depot, resource: Resource, nodes: readonly DepotNode[], farms: readonly DepotFarm[], depots: readonly Depot[]): SendTarget {

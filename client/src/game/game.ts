@@ -100,7 +100,7 @@ import { Placement, placeReason, towerLandOk } from "../ui/placement.ts";
 import { GameView } from "../view/view.ts";
 import { ArmyBook, type ArmyUnit, groupWantMax, inTown, isSoldier, mostlyLoose, movedText, RECRUIT_MESSAGE_TICKS, redirects, type TownArea } from "./army.ts";
 import { MILITIA_WARNING, militiaTownNear } from "./militia.ts";
-import { crystalSentText, type Depot, type DepotFarm, type DepotNode, DEPOT_RESOURCES, DEPOT_WORD, depotFor, panelResources, pickToSend, pickToTake, sendTarget, type Worker, workersAt } from "./depot.ts";
+import { crystalSentText, type Depot, type DepotFarm, type DepotNode, DEPOT_RESOURCES, DEPOT_WORD, depotFor, panelResources, pickToSend, pickToTake, sendTarget, takeTarget, type Worker, workersAt } from "./depot.ts";
 import { type DispatchPool, dispatchCount, dispatchPool, NODE_RESOURCE, RESOURCE_WORD, type Villager } from "./dispatch.ts";
 import { autoTrainBuildings, features, garrisonTypes, hasCrystal, holdsOf, outpostHide, outpostSlots } from "./features.ts";
 import { stoneOf } from "./siege.ts";
@@ -2142,17 +2142,9 @@ export class Game implements GestureHost {
       this.depotSay(building, "沒有可以派的村民");
       return;
     }
-    const nodes: DepotNode[] = [...view.nodes.values()].map((r) => ({ id: r[NodeField.id], kind: r[NodeField.kind], cx: r[NodeField.cellX], cy: r[NodeField.cellY], amount: r[NodeField.amount] }));
-    const farms: DepotFarm[] = [];
-    for (let o = 0; o < b.length; o += BUILDING_STRIDE) {
-      if (b[o + BuildingField.owner] !== view.me || b[o + BuildingField.type] !== BuildingType.Farm || b[o + BuildingField.progress] < 1000) continue;
-      const cx = b[o + BuildingField.cellX];
-      const cy = b[o + BuildingField.cellY];
-      const centre = { x: cx + 1.5, y: cy + 1.5 };
-      // Worked, or someone on the way to it.
-      const taken = workers.some((w) => w.gathers === Resource.Food && w.at !== null && w.at.x === centre.x && w.at.y === centre.y);
-      farms.push({ id: b[o + BuildingField.id], cx, cy, size: view.rules.buildings[BuildingType.Farm]?.size ?? 3, taken });
-    }
+    const nodes = this.depotNodes();
+    // Worked, or someone on the way to it.
+    const farms = this.depotFarms(workers);
     const to = sendTarget(depot, resource, nodes, farms, this.depots());
     if ("error" in to) {
       this.depotSay(building, to.error);
@@ -2173,19 +2165,56 @@ export class Game implements GestureHost {
   }
 
   /**
-   * － on a depot (D-066): the villager gathering `resource` here farthest from it puts the
-   * work down and goes back to the economy ratio (`release`, core #149), not to 待命.
+   * － on a depot (D-066): the villager gathering `resource` here farthest from it gathers what 經濟分配 is shortest of
+   * besides (the user 2026-12-02 chose A; takeTarget), by hand: one fewer here, for sure (given back to the ratio, `release`,
+   * it was often sent straight back here). Nowhere else to go: back to the ratio, as before.
    */
   depotTake(building: number, resource: Resource): void {
+    const view = this.view;
     const depot = this.depots().find((v) => v.id === building);
-    if (depot === undefined) return;
-    const id = pickToTake(this.workers(), this.depots(), depot, resource);
-    if (id === null) {
+    if (view === null || depot === undefined) return;
+    const workers = this.workers();
+    const id = pickToTake(workers, this.depots(), depot, resource);
+    const who = workers.find((w) => w.id === id);
+    if (id === null || who === undefined) {
       this.depotSay(building, `這裡沒有村民在採${DEPOT_WORD[resource] ?? ""}`);
       return;
     }
-    this.apply([{ kind: "command", cmd: { c: "release", u: [id] } }]);
-    this.depotSay(building, `1 名採${DEPOT_WORD[resource] ?? ""}的村民放下工作，交給經濟分配`);
+    const h = view.header;
+    const ratio = h === null || h === undefined ? [0, 0, 0] : [h[H.ratioFood], h[H.ratioWood], h[H.ratioGold]];
+    const to = takeTarget(who, resource, ratio, workers, this.depotNodes(), this.depotFarms(workers));
+    if (to === null) {
+      this.apply([{ kind: "command", cmd: { c: "release", u: [id] } }]);
+      this.depotSay(building, `1 名採${DEPOT_WORD[resource] ?? ""}的村民放下工作，交給經濟分配（沒有別種資源可以去）`);
+      return;
+    }
+    // A farm is worked with `repair`, a node with `gather` (as +); both make him the player's own (HandPicked, core #149).
+    const cmd: CommandBody = "farm" in to.to ? { c: "repair", u: [id], building: to.to.farm } : { c: "gather", u: [id], node: to.to.node };
+    this.apply([{ kind: "command", cmd }]);
+    this.depotSay(building, `1 名採${DEPOT_WORD[resource] ?? ""}的村民改去採${DEPOT_WORD[to.resource] ?? ""}`);
+  }
+
+  /** Nodes a depot's ＋／－ may send to (cells, known). */
+  private depotNodes(): DepotNode[] {
+    const view = this.view;
+    return view === null ? [] : [...view.nodes.values()].map((r) => ({ id: r[NodeField.id], kind: r[NodeField.kind], cx: r[NodeField.cellX], cy: r[NodeField.cellY], amount: r[NodeField.amount] }));
+  }
+
+  /** Our finished farms, and whether someone works one or walks to it. */
+  private depotFarms(workers: readonly Worker[]): DepotFarm[] {
+    const view = this.view;
+    const b = view?.curr?.snap.buildings;
+    if (view === null || b === undefined) return [];
+    const farms: DepotFarm[] = [];
+    for (let o = 0; o < b.length; o += BUILDING_STRIDE) {
+      if (b[o + BuildingField.owner] !== view.me || b[o + BuildingField.type] !== BuildingType.Farm || b[o + BuildingField.progress] < 1000) continue;
+      const cx = b[o + BuildingField.cellX];
+      const cy = b[o + BuildingField.cellY];
+      const centre = { x: cx + 1.5, y: cy + 1.5 };
+      const taken = workers.some((w) => w.gathers === Resource.Food && w.at !== null && w.at.x === centre.x && w.at.y === centre.y);
+      farms.push({ id: b[o + BuildingField.id], cx, cy, size: view.rules.buildings[BuildingType.Farm]?.size ?? 3, taken });
+    }
+    return farms;
   }
 
   /** 派村民 (D-061): whom a tap on this node can send, nearest first; null for an unknown node. */

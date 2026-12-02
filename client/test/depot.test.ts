@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { crystalSentText, DEPOT_REACH, type Depot, depotFor, NO_FARM_TEXT, panelResources, pickToSend, pickToTake, sendTarget, toFootprint, type Worker, workersAt } from "../src/game/depot.ts";
+import { crystalSentText, DEPOT_REACH, type Depot, depotFor, NO_FARM_TEXT, panelResources, pickToSend, pickToTake, sendTarget, takeTarget, toFootprint, type Worker, workersAt } from "../src/game/depot.ts";
 import { BuildingType, NodeKind, Resource } from "../src/sim.ts";
 
 const W = (id: number, x: number, y: number, gathers: Resource | null, at: { x: number; y: number } | null, idle = false, busy = false): Worker => ({ id, x, y, gathers, at, idle, busy });
@@ -161,4 +161,36 @@ test("沒有魔晶時（D-135）礦場只有「金」那行：規則裡礦場照
   assert.deepEqual(panelResources(BuildingType.Mine, mine), [Resource.Gold, Resource.Crystal], "with crystal, as before");
   assert.deepEqual(panelResources(BuildingType.Mine, mine, false), [Resource.Gold]);
   assert.deepEqual(panelResources(BuildingType.LumberCamp, [Resource.Wood], false), [Resource.Wood]);
+});
+
+test("－讓他去採經濟分配最缺的另一種（使用者 2026-12-02 選 A）：照模擬的算法（比例 × 全部 − 100 × 在採的），不是這一種；糧去沒人種的田、再去野果；都沒地方去就是 null（照舊交給經濟分配）", () => {
+  const who = { x: 20, y: 20 };
+  // 4 on wood, 1 on food, 1 on gold, 1 idle: 7 in all. Ratio 40/40/20: food 280 − 100 = 180 short, gold 140 − 100 = 40.
+  const workers = [
+    W(1, 20, 20, Resource.Wood, { x: 21, y: 20 }),
+    W(2, 22, 20, Resource.Wood, { x: 23, y: 20 }),
+    W(3, 24, 20, Resource.Wood, { x: 25, y: 20 }),
+    W(4, 26, 20, Resource.Wood, { x: 27, y: 20 }),
+    W(5, 10, 10, Resource.Food, { x: 11.5, y: 11.5 }),
+    W(6, 30, 30, Resource.Gold, { x: 31, y: 31 }),
+    W(7, 15, 15, null, null, true),
+  ];
+  const nodes = [
+    { id: 50, kind: NodeKind.Berries, cx: 25, cy: 25, amount: 40 },
+    { id: 51, kind: NodeKind.GoldMine, cx: 21, cy: 22, amount: 500 },
+    { id: 52, kind: NodeKind.Tree, cx: 20, cy: 21, amount: 100 },
+  ];
+  const farms = [
+    { id: 60, cx: 10, cy: 10, size: 3, taken: true },
+    { id: 61, cx: 30, cy: 10, size: 3, taken: false },
+    { id: 62, cx: 14, cy: 18, size: 3, taken: false },
+  ];
+  assert.deepEqual(takeTarget(who, Resource.Wood, [40, 40, 20], workers, nodes, farms), { resource: Resource.Food, to: { farm: 62 } }, "food is shortest: the nearest farm nobody works");
+  assert.deepEqual(takeTarget(who, Resource.Wood, [40, 40, 20], workers, nodes, [farms[0]]), { resource: Resource.Food, to: { node: 50 } }, "every farm worked: berries");
+  assert.deepEqual(takeTarget(who, Resource.Wood, [40, 40, 20], workers, [nodes[1], nodes[2]], [farms[0]]), { resource: Resource.Gold, to: { node: 51 } }, "no food anywhere: the next shortest, gold");
+  // Gold shorter than food now (10/30/60): gold first, though wood is the shortest of all — never this resource.
+  assert.deepEqual(takeTarget(who, Resource.Food, [10, 30, 60], workers, nodes, farms), { resource: Resource.Gold, to: { node: 51 } });
+  assert.deepEqual(takeTarget(who, Resource.Wood, [40, 40, 20], workers, [nodes[2]], [farms[0]]), null, "only trees: nowhere else");
+  // Even shares: the lower resource (food) first, as the simulation's ties.
+  assert.deepEqual(takeTarget(who, Resource.Gold, [50, 50, 0], [W(8, 1, 1, Resource.Food, { x: 1, y: 1 }), W(9, 2, 2, Resource.Wood, { x: 2, y: 2 })], nodes, [farms[2]]), { resource: Resource.Food, to: { farm: 62 } });
 });
