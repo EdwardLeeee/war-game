@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { crystalSentText, DEPOT_REACH, type Depot, depotFor, NO_FARM_TEXT, panelResources, pickToSend, pickToTake, sendTarget, takeTarget, toFootprint, type Worker, workersAt } from "../src/game/depot.ts";
+import { crystalSentText, DEPOT_REACH, type Depot, depotFor, NO_FARM_TEXT, panelResources, pickToSend, pickToTake, ratioCounts, sendTarget, shiftRatio, shortest, takeTarget, toFootprint, type Worker, workersAt } from "../src/game/depot.ts";
 import { BuildingType, NodeKind, Resource } from "../src/sim.ts";
 
 const W = (id: number, x: number, y: number, gathers: Resource | null, at: { x: number; y: number } | null, idle = false, busy = false): Worker => ({ id, x, y, gathers, at, idle, busy });
@@ -193,4 +193,20 @@ test("－讓他去採經濟分配最缺的另一種（使用者 2026-12-02 選 A
   assert.deepEqual(takeTarget(who, Resource.Wood, [40, 40, 20], workers, [nodes[2]], [farms[0]]), null, "only trees: nowhere else");
   // Even shares: the lower resource (food) first, as the simulation's ties.
   assert.deepEqual(takeTarget(who, Resource.Gold, [50, 50, 0], [W(8, 1, 1, Resource.Food, { x: 1, y: 1 }), W(9, 2, 2, Resource.Wood, { x: 2, y: 2 })], nodes, [farms[2]]), { resource: Resource.Food, to: { farm: 62 } });
+});
+
+test("＋／－ 連經濟分配一起移一名的份量（使用者 2026-12-02 選 A2）：round(100 ÷ 全部村民) 個百分點，從那一種移到另一種；份量不夠就移到 0 為止；同一種或沒得移是 null", () => {
+  assert.deepEqual(shiftRatio([40, 40, 20], Resource.Wood, Resource.Food, 20), [45, 35, 20], "20 villagers: 5 points");
+  assert.deepEqual(shiftRatio([40, 40, 20], Resource.Wood, Resource.Gold, 7), [40, 26, 34], "7 villagers: 14 points");
+  assert.deepEqual(shiftRatio([90, 5, 5], Resource.Wood, Resource.Food, 4), [95, 0, 5], "no more than wood has");
+  assert.deepEqual(shiftRatio([98, 1, 1], Resource.Wood, Resource.Food, 4), [99, 0, 1], "no more than food has room for");
+  assert.equal(shiftRatio([40, 40, 20], Resource.Wood, Resource.Wood, 10), null);
+  assert.equal(shiftRatio([40, 0, 60], Resource.Wood, Resource.Food, 10), null, "wood at 0");
+  assert.equal(shiftRatio([40, 40, 20], Resource.Wood, Resource.Food, 0), null);
+  // As the simulation counts them: those idle in all.
+  const workers = [W(1, 0, 0, Resource.Wood, { x: 1, y: 1 }), W(2, 0, 0, Resource.Food, { x: 1, y: 1 }), W(3, 0, 0, null, null, true), W(4, 0, 0, null, null, false, true)];
+  assert.deepEqual(ratioCounts(workers), { count: [1, 1, 0], total: 3 });
+  // One each on food and wood, three in all. 40/40/20: food 40 × 3 − 100 = 20, gold 60: gold. 70/20/10: food 110, gold 30: food.
+  assert.equal(shortest([40, 40, 20], workers, Resource.Wood), Resource.Gold);
+  assert.equal(shortest([70, 20, 10], workers, Resource.Wood), Resource.Food);
 });

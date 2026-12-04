@@ -73,7 +73,7 @@ test("糧倉的多派 1 名村民採糧只派去糧食送回這座糧倉的空�
   check();
 });
 
-test("伐木場的少派 1 名村民採木（使用者 2026-12-02 選 A，真的模擬）：人數一定少 1，那名改去採經濟分配最缺的另一種（親手派的），提示說去哪；600 tick 後他還在採那一種、人數還是少的", async ({ page }) => {
+test("伐木場的少派 1 名村民採木（使用者 2026-12-02 選 A、A2，真的模擬）：人數一定少 1，那名改去採經濟分配最缺的另一種（親手派的），經濟分配跟著移一名的份量，提示說去哪；600 tick 後人數還是少的（經濟分配沒有派別人補回來）", async ({ page }) => {
   test.setTimeout(240_000);
   const check = watchErrors(page);
   await page.goto("./?test=1&scenario=e2e&tps=100&ai=0");
@@ -81,6 +81,8 @@ test("伐木場的少派 1 名村民採木（使用者 2026-12-02 選 A，真的
   await page.waitForFunction(() => window.__proto?.ready === true);
   const me = await page.evaluate(() => window.__proto?.game?.me() ?? 0);
   await page.evaluate(() => window.__proto?.game?.autoArmy(false));
+  // No new villagers meanwhile (自動村民 off): a new one sent to the camp's trees would be the ratio's, not this button's.
+  await page.evaluate(() => window.__proto?.game?.villagersPaused(true));
   const city = (await buildings(page)).find((b) => b.owner === me && b.type === MAIN_CITY);
   if (city === undefined) throw new Error("no main city");
   // A tree 8–20 cells from the main city, a lumber camp beside it (its own trees).
@@ -102,8 +104,11 @@ test("伐木場的少派 1 名村民採木（使用者 2026-12-02 選 A，真的
   const before = await n();
   const mark = (await sent(page)).length;
   await panel.getByRole("button", { name: "少派 1 名村民採木" }).tap();
-  await expect(page.getByRole("status").filter({ hasText: /^1 名採木的村民改去採[糧金]$/ })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: /^1 名採木的村民改去採[糧金]；經濟分配改成 糧 \d+%・木 \d+%・金 \d+%$/ })).toBeVisible();
   const cmd = (await sent(page)).slice(mark).filter((c) => c.auto !== true).find((c) => c.c === "gather" || c.c === "repair") as { c: string; u: number[]; node?: number; building?: number } | undefined;
+  // 經濟分配: wood down, the other up, by the same (the interface's own order).
+  const eco = (await sent(page)).slice(mark).find((c) => c.c === "eco_ratio" && c.auto === true) as { food: number; wood: number; gold: number } | undefined;
+  expect(eco, "the ratio moved with him").toBeDefined();
   expect(cmd, "he is sent to gather something else (by hand)").toBeDefined();
   const id = cmd?.u[0] ?? -1;
   const target = cmd?.c === "repair" ? cmd.building : cmd?.node;

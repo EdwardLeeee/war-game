@@ -602,7 +602,8 @@ test("點伐木場、糧倉派村民（D-066）：寫附近有幾名在採，送
   await panel.getByRole("button", { name: "多派 1 名村民採糧" }).tap();
   const berries = expectedNode(nodes, granary, 2, [city]);
   if (berries === null) await expect(page.getByRole("status").filter({ hasText: "這座糧倉附近沒有空田" })).toBeVisible();
-  else await expect.poll(async () => (await page.evaluate(() => window.__proto?.game?.sent() ?? [])).slice(mark)).toMatchObject([{ c: "gather", node: berries.id }]);
+  // The player's own orders (經濟分配's share moved with him is the interface's own: auto, A2).
+  else await expect.poll(async () => ((await page.evaluate(() => window.__proto?.game?.sent() ?? [])) as { auto?: boolean }[]).slice(mark).filter((c) => c.auto !== true)).toMatchObject([{ c: "gather", node: berries.id }]);
   // －at the camp: of those gathering for it, the farthest from it lets go, back to the economy.
   const far = [...campWorkers].sort((a, c) => toFootprint({ x: c.fx, y: c.fy }, camp) - toFootprint({ x: a.fx, y: a.fy }, camp) || c.id - a.id)[0];
   await open(camp, "伐木場");
@@ -615,7 +616,7 @@ test("點伐木場、糧倉派村民（D-066）：寫附近有幾名在採，送
     expect((await lastSent(page))?.u).toEqual([far.id]);
     const off = (await lastSent(page)) as { c: string; node?: number };
     if (off.c === "gather") expect(kindOf.get(off.node ?? -1), "not a tree").not.toBe(0);
-    await expect(page.getByRole("status").filter({ hasText: /^1 名採木的村民改去採[糧金]$/ })).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: /^1 名採木的村民改去採[糧金](；經濟分配改成 .+)?$/ })).toBeVisible();
   }
   // Off they go: the one sent is the player's own (HandPicked, D-050), at what he was sent to last:
   // the camp's tree, or the granary's berries when its ＋ took him too (on wood by then, he was the

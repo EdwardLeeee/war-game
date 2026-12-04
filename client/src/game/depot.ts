@@ -147,8 +147,7 @@ export function takeTarget(
   nodes: readonly DepotNode[],
   farms: readonly DepotFarm[],
 ): { resource: Resource; to: { node: number } | { farm: number } } | null {
-  const count = SHARED.map((r) => workers.filter((w) => w.gathers === r).length);
-  const total = count.reduce((a, b) => a + b, 0) + workers.filter((w) => w.idle && !w.busy && w.gathers === null).length;
+  const { count, total } = ratioCounts(workers);
   const order = SHARED.filter((r) => r !== from).sort((a, b) => (ratio[b] ?? 0) * total - 100 * count[b] - ((ratio[a] ?? 0) * total - 100 * count[a]) || a - b);
   const far = (p: { x: number; y: number }) => Math.hypot(p.x - who.x, p.y - who.y);
   const nearest = <T extends { id: number }>(list: T[], at: (t: T) => { x: number; y: number }): T | null => list.sort((a, b) => far(at(a)) - far(at(b)) || a.id - b.id)[0] ?? null;
@@ -174,6 +173,33 @@ export function takeTarget(
     if (node !== null) return { resource: r, to: { node: node.id } };
   }
   return null;
+}
+
+/** 經濟分配 as the simulation counts it: villagers on food, wood and gold, and all of them (those idle too). */
+export function ratioCounts(workers: readonly Worker[]): { count: number[]; total: number } {
+  const count = SHARED.map((r) => workers.filter((w) => w.gathers === r).length);
+  return { count, total: count.reduce((a, b) => a + b, 0) + workers.filter((w) => w.idle && !w.busy && w.gathers === null).length };
+}
+
+/** Of food, wood and gold but `not`, the one furthest below its share (as takeTarget; ties: the lower). */
+export function shortest(ratio: readonly number[], workers: readonly Worker[], not: Resource): Resource {
+  const { count, total } = ratioCounts(workers);
+  return SHARED.filter((r) => r !== not).sort((a, b) => (ratio[b] ?? 0) * total - 100 * count[b] - ((ratio[a] ?? 0) * total - 100 * count[a]) || a - b)[0];
+}
+
+/**
+ * ＋／－ move one villager by hand (the user 2026-12-02, A2): 經濟分配 moves one villager's share with him, `from` to
+ * `to` (round(100 / all its villagers) percent, as far as the shares allow), or the ratio, wanting `from` filled
+ * again, sent another there (#619's run: the count never moved). Null: nothing to move (the same, or a share of 0).
+ */
+export function shiftRatio(ratio: readonly number[], from: Resource, to: Resource, total: number): [number, number, number] | null {
+  if (from === to || from > Resource.Gold || to > Resource.Gold || total <= 0) return null;
+  const d = Math.min(Math.round(100 / total), ratio[from] ?? 0, 100 - (ratio[to] ?? 0));
+  if (d <= 0) return null;
+  const out = [ratio[0] ?? 0, ratio[1] ?? 0, ratio[2] ?? 0];
+  out[from as number] -= d;
+  out[to as number] += d;
+  return [out[0], out[1], out[2]];
 }
 
 /** Where + sends a villager to gather `resource` for this depot: the nearest within DEPOT_REACH (ties: lower id). */

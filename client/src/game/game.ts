@@ -100,7 +100,7 @@ import { Placement, placeReason, towerLandOk } from "../ui/placement.ts";
 import { GameView } from "../view/view.ts";
 import { ArmyBook, type ArmyUnit, groupWantMax, inTown, isSoldier, mostlyLoose, movedText, RECRUIT_MESSAGE_TICKS, redirects, type TownArea } from "./army.ts";
 import { MILITIA_WARNING, militiaTownNear } from "./militia.ts";
-import { crystalSentText, type Depot, type DepotFarm, type DepotNode, DEPOT_RESOURCES, DEPOT_WORD, depotFor, panelResources, pickToSend, pickToTake, sendTarget, takeTarget, type Worker, workersAt } from "./depot.ts";
+import { crystalSentText, type Depot, type DepotFarm, type DepotNode, DEPOT_RESOURCES, DEPOT_WORD, depotFor, panelResources, pickToSend, pickToTake, ratioCounts, sendTarget, shiftRatio, shortest, takeTarget, type Worker, workersAt } from "./depot.ts";
 import { type DispatchPool, dispatchCount, dispatchPool, NODE_RESOURCE, RESOURCE_WORD, type Villager } from "./dispatch.ts";
 import { autoTrainBuildings, features, garrisonTypes, hasCrystal, holdsOf, outpostHide, outpostSlots } from "./features.ts";
 import { stoneOf } from "./siege.ts";
@@ -352,7 +352,8 @@ export class Game implements GestureHost {
     const phase = this.lab.lab.phase;
     return this.options.measure === true || phase === "warmup" || phase === "measuring";
   }
-  private readonly recognizer: GestureRecognizer;
+  /** The battlefield's touches (the test hook reads its state: 走一遍). */
+  readonly recognizer: GestureRecognizer;
   /**
    * 游標 (R26 05): where the mouse is over the battlefield (the canvas's own coordinates; null: not over it), and what
    * the cursor was worked out from last (updateCursor): worked out again only when that changes.
@@ -2153,6 +2154,10 @@ export class Game implements GestureHost {
     // A farm is worked with `repair`, a node with `gather` (sim/PROTOCOL.md 3.1); both make the villager the player's own (HandPicked, core #149).
     const cmd: CommandBody = "farm" in to ? { c: "repair", u: [id], building: to.farm } : { c: "gather", u: [id], node: to.node };
     this.apply([{ kind: "command", cmd }]);
+    // 經濟分配 one villager's share toward this resource (A2): from the one he gathered, or idle, the one shortest.
+    const who = workers.find((w) => w.id === id);
+    const from = who?.gathers !== null && who?.gathers !== undefined ? who.gathers : shortest(this.ratioNow(), workers, resource);
+    const eco = resource === Resource.Crystal ? "" : this.shiftEco(from, resource, workers);
     if (resource === Resource.Crystal && "node" in to) {
       // The vein may be nearer the main city: the crystal goes there and the mine's count stays (ceo 2026-10-20).
       const row = view.nodes.get(to.node);
@@ -2161,7 +2166,27 @@ export class Game implements GestureHost {
       this.depotSay(building, crystalSentText(building, goesTo, go < 0 ? "建築" : (BUILDING_NAME[b[go + BuildingField.type]] ?? "建築")), "ok");
       return;
     }
-    this.depotSay(building, `派 1 名村民去${"farm" in to ? "種田" : `採${RESOURCE_WORD[resource] ?? ""}`}`);
+    this.depotSay(building, `派 1 名村民去${"farm" in to ? "種田" : `採${RESOURCE_WORD[resource] ?? ""}`}${eco}`);
+  }
+
+  /** 經濟分配 now (percent: food, wood, gold), as the snapshot has it. */
+  private ratioNow(): number[] {
+    const h = this.view?.header;
+    return h === null || h === undefined ? [0, 0, 0] : [h[H.ratioFood], h[H.ratioWood], h[H.ratioGold]];
+  }
+
+  /**
+   * ＋／－ (the user 2026-12-02, A2): 經濟分配 moves one villager's share `from` → `to` with the one moved by hand, so the
+   * ratio does not send another to fill his place (shiftRatio). Sent as the interface's own (auto); off, nothing. The
+   * words for the message line: 「；經濟分配改成 糧 40%・木 35%・金 25%」, or "".
+   */
+  private shiftEco(from: Resource, to: Resource, workers: readonly Worker[]): string {
+    const h = this.view?.header;
+    if (h === null || h === undefined || h[H.ratioOn] !== 1) return "";
+    const next = shiftRatio(this.ratioNow(), from, to, ratioCounts(workers).total);
+    if (next === null) return "";
+    this.autoCommand({ c: "eco_ratio", food: next[0], wood: next[1], gold: next[2], on: true });
+    return `；經濟分配改成 糧 ${next[0]}%・木 ${next[1]}%・金 ${next[2]}%`;
   }
 
   /**
@@ -2180,9 +2205,7 @@ export class Game implements GestureHost {
       this.depotSay(building, `這裡沒有村民在採${DEPOT_WORD[resource] ?? ""}`);
       return;
     }
-    const h = view.header;
-    const ratio = h === null || h === undefined ? [0, 0, 0] : [h[H.ratioFood], h[H.ratioWood], h[H.ratioGold]];
-    const to = takeTarget(who, resource, ratio, workers, this.depotNodes(), this.depotFarms(workers));
+    const to = takeTarget(who, resource, this.ratioNow(), workers, this.depotNodes(), this.depotFarms(workers));
     if (to === null) {
       this.apply([{ kind: "command", cmd: { c: "release", u: [id] } }]);
       this.depotSay(building, `1 名採${DEPOT_WORD[resource] ?? ""}的村民放下工作，交給經濟分配（沒有別種資源可以去）`);
@@ -2191,7 +2214,8 @@ export class Game implements GestureHost {
     // A farm is worked with `repair`, a node with `gather` (as +); both make him the player's own (HandPicked, core #149).
     const cmd: CommandBody = "farm" in to.to ? { c: "repair", u: [id], building: to.to.farm } : { c: "gather", u: [id], node: to.to.node };
     this.apply([{ kind: "command", cmd }]);
-    this.depotSay(building, `1 名採${DEPOT_WORD[resource] ?? ""}的村民改去採${DEPOT_WORD[to.resource] ?? ""}`);
+    const eco = this.shiftEco(resource, to.resource, workers);
+    this.depotSay(building, `1 名採${DEPOT_WORD[resource] ?? ""}的村民改去採${DEPOT_WORD[to.resource] ?? ""}${eco}`);
   }
 
   /** Nodes a depot's ＋／－ may send to (cells, known). */
