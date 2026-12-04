@@ -53,6 +53,8 @@ export interface GameHook {
   lastAssault(): { tick: number; town: number; scene: unknown; orders: unknown[] } | null;
   /** Pause the game now, as 暫停 does (a test that must stop the clock at once: a tap's round trip is ticks at 400 a second). */
   pause(): void;
+  /** The battlefield's gesture recogniser (走一遍's notes): its state, the fingers it holds. */
+  gestures(): { state: string; fingers: number[]; noTap: boolean };
   /** 「走一遍」 (lab/walk.ts): on again after a gesture it held the game still for. */
   resume(): void;
   /** Buildings in the latest snapshot: top-left cell and footprint size. */
@@ -362,6 +364,7 @@ export function gameHook(game: Game): GameHook {
     pauseMarks: () => game.pauseMarksForTest,
     lastAssault: () => (game.lastAssault === null ? null : (JSON.parse(JSON.stringify(game.lastAssault)) as { tick: number; town: number; scene: unknown; orders: unknown[] })),
     pause: () => game.pause(),
+    gestures: () => game.recognizer.debug(),
     resume: () => game.resume(),
     groups: () => game.army.groups.map((g) => [...g.ids]),
     garrison: (town) => game.army.garrisonOf(town),

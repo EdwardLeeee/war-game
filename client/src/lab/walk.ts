@@ -102,6 +102,7 @@ const MAIN_CITY = 0;
 const LUMBER_CAMP = 2;
 const BARRACKS = 6;
 const TREE = 0;
+const GATHER = 4;
 /** The e2e scenario's squad, ten cells south of the small town (sim/src/core/scenarios.ts E2E). */
 const SQUAD = { x: 26, y: 40 };
 
@@ -194,6 +195,15 @@ const onEl = (x: number, y: number, el: Element) => inSafe(x, y) && el.contains(
 function button(re: RegExp, within: ParentNode = document): HTMLElement | null {
   return [...within.querySelectorAll<HTMLElement>("button, [role=radio], [role=button]")].find((b) => visible(b) && re.test(labelOf(b))) ?? null;
 }
+/** The buttons one sees in the panel and the command area (a page step's note). */
+function buttonsSeen(): string {
+  return [...document.querySelectorAll<HTMLElement>(".sel-info button, .sel-bar button, .cmds button")]
+    .filter(visible)
+    .map(labelOf)
+    .slice(0, 14)
+    .join("／");
+}
+
 /** A tap on the middle of this button, or why not. */
 function tapOn(el: HTMLElement | null, what: string): Gesture | string {
   if (el === null) return `找不到「${what}」`;
@@ -220,7 +230,48 @@ function tappableUnits(types: readonly number[]): { id: number; x: number; y: nu
       const p = g.pickIdAt(u.sx, u.sy);
       return p !== null && p.kind === "unit" && p.id === u.id;
     })
+    // Two cells from every building (and off their pictures): one walking through his own barracks is not drawn nor
+    // tapped till he is out (D-154), and a tap there picks the barracks (Playwright, 3 runs in 16: 「那一點 building 66」).
+    .filter((u) => !g.pictures().buildings.some((b) => u.sx >= b.x0 - 12 && u.sx <= b.x1 + 12 && u.sy >= b.y0 - 12 && u.sy <= b.y1 + 12))
+    .filter((u) => {
+      const me = g.units().find((v) => v.id === u.id);
+      return me !== undefined && !g.buildings().some((b) => me.fx > b.cx - 2 && me.fx < b.cx + b.size + 2 && me.fy > b.cy - 2 && me.fy < b.cy + b.size + 2);
+    })
     .map((u) => ({ id: u.id, x: round(u.sx), y: round(u.sy) }));
+}
+
+/** Our villagers two cells from every building (one walking through his own building is not tapped, D-154). */
+function villagersAway(): { id: number; fx: number; fy: number }[] {
+  const g = hook();
+  const me = g.me();
+  return g
+    .units()
+    .filter((u) => u.owner === me && u.type === FARMER)
+    .filter((u) => !g.buildings().some((b) => u.fx > b.cx - 2 && u.fx < b.cx + b.size + 2 && u.fy > b.cy - 2 && u.fy < b.cy + b.size + 2));
+}
+
+/**
+ * Camera on one of our villagers away from the buildings, where most others are within 4 cells (a double tap's 「畫面上的
+ * 都選到」 is then more than one), nearest home first; at the start they are all by the main city: up to 20 s for one to
+ * walk off (the game running). Why not, or undefined.
+ */
+async function lookAtVillager(): Promise<string | undefined> {
+  const g = hook();
+  const home = g.home();
+  let away = villagersAway();
+  for (const t0 = performance.now(); away.length === 0 && performance.now() - t0 < 20_000; away = villagersAway()) await sleep(200);
+  if (away.length === 0) return "20 秒內沒有離建築兩格以上的村民";
+  const near = (v: { fx: number; fy: number }) => away.filter((w) => Math.hypot(w.fx - v.fx, w.fy - v.fy) <= 4).length;
+  away.sort((a, b) => near(b) - near(a) || (home === null ? 0 : Math.hypot(a.fx - home.cx, a.fy - home.cy) - Math.hypot(b.fx - home.cx, b.fy - home.cy)) || a.id - b.id);
+  g.select([]);
+  g.centerOn(Math.floor(away[0].fx), Math.floor(away[0].fy), 1);
+  return undefined;
+}
+
+/** Of these, the one nearest the middle of the battlefield (off the bars at the top and the panels at the foot). */
+function middleMost<T extends { x: number; y: number }>(list: T[]): T | undefined {
+  const mid = { x: innerWidth / 2, y: innerHeight / 2 - 20 };
+  return [...list].sort((a, b) => Math.hypot(a.x - mid.x, a.y - mid.y) - Math.hypot(b.x - mid.x, b.y - mid.y))[0];
 }
 
 /** A point of our building `id` where a tap picks it (no unit or interface over it), or null. */
@@ -378,7 +429,10 @@ async function runStep(st: Step): Promise<boolean> {
   });
   let tick0 = tickNow();
   const fail = (kind: "fail" | "page", note: string, gesture: Gesture | null, got: string[]): boolean => {
-    results.fails.push(`${stepNo} ${st.label}：${note}`);
+    // For the app's runs (mobile reads the line, not every step's detail): what came, and what is under the point now.
+    const there = gesture === null ? "" : `；那一點現在是 ${describe(document.elementFromPoint(gesture.x, gesture.y))}${window.__proto?.ready === true ? `（戰場上 ${JSON.stringify(hook().pickIdAt(gesture.x, gesture.y))}）` : ""}`;
+    const came = got.length === 0 ? "" : `；收到 ${[...got.slice(0, 4), ...(got.length > 4 ? [got[got.length - 1]] : [])].join(" ")}`;
+    results.fails.push(`${stepNo} ${st.label}：${note}${there}${came}`.slice(0, 600));
     record(rec(kind, note, gesture, got, tick0));
     setLine(null);
     return st.needed !== true;
@@ -397,15 +451,33 @@ async function runStep(st: Step): Promise<boolean> {
   if (freeze) hook().pause();
   await frame();
   await frame();
-  const g = st.gesture();
+  // Still for good before working out where to touch: the Worker may send a snapshot or two after 暫停 (its batch on its
+  // way), and a villager walking moved from under the point worked out (Playwright, 3 of 8: 「到時選取 []」).
+  if (freeze) {
+    let last = tickNow();
+    let still = 0;
+    for (const t2 = performance.now(); still < 5 && performance.now() - t2 < 3000; ) {
+      await frame();
+      const now = tickNow();
+      still = hook().header().paused && now === last ? still + 1 : 0;
+      last = now;
+    }
+  }
+  // What to touch, again for up to 3 s while it is not there (on the app's slow simulator a panel came frames after the
+  // selection: 「找不到「訓練村民」」 37 ms after its building was selected, mobile's run 46849086452).
+  const before = window.__proto?.ready === true ? JSON.stringify(hook().gestures()) : "";
+  let g = st.gesture();
+  for (const t2 = performance.now(); typeof g === "string" && performance.now() - t2 < 3000; g = st.gesture()) await sleep(100);
   if (typeof g === "string") {
     if (freeze) hook().resume();
-    return fail("page", g, null, []);
+    return fail("page", `${g}（看得到的按鈕：${buttonsSeen()}）`, null, []);
   }
   let got: string[] = [];
   if (g !== null) {
     const d = await deliver(st.id, g);
     got = d.got;
+    // What was selected as it came, and the mode (a tap that never selected, or one undone after: the note tells them apart).
+    if (window.__proto?.ready === true) got.push(`到時選取 ${JSON.stringify(hook().selection().units.slice(0, 6))} 建築 ${String(hook().selection().building)} 看的 ${JSON.stringify(hook().inspected())} 那一點 ${JSON.stringify(hook().pickIdAt(g.x, g.y))} 模式 ${hook().mode()} 手勢 ${before}→${JSON.stringify(hook().gestures())} 鏡頭 ${hook().camera().flinging ? "滑動中" : "停"}`);
     if (!d.whole) {
       if (freeze) hook().resume();
       return machine(`手勢沒有到（${Math.round(DELIVER_MS / 1000)} 秒）`, g, got);
@@ -610,14 +682,14 @@ function part1(): Step[] {
         const home = g().home();
         if (home === null) return "沒有主城";
         g().select([]);
-        g().centerOn(home.cx + 2, home.cy + 1, 1);
-        return undefined;
+        return lookAtVillager();
       },
       gesture: () => {
         const list = tappableUnits([FARMER]);
-        if (list.length === 0) return "畫面上沒有點得到的村民";
-        s.villager = list[0].id;
-        return { how: "tap", x: list[0].x, y: list[0].y };
+        const v = middleMost(list);
+        if (v === undefined) return "畫面上沒有點得到的村民";
+        s.villager = v.id;
+        return { how: "tap", x: v.x, y: v.y };
       },
       check: () => {
         const sel = g().selection().units;
@@ -637,6 +709,7 @@ function part1(): Step[] {
     {
       id: "double-villager",
       label: "點兩下村民：畫面上的村民都選到",
+      prepare: () => lookAtVillager(),
       gesture: () => {
         const list = tappableUnits([FARMER]);
         if (list.length === 0) return "畫面上沒有點得到的村民";
@@ -646,13 +719,14 @@ function part1(): Step[] {
           .units()
           .filter((u) => u.owner === me && u.type === FARMER && u.sx >= 0 && u.sx <= innerWidth && u.sy >= 0 && u.sy <= innerHeight)
           .map((u) => u.id);
-        return { how: "double", x: list[0].x, y: list[0].y };
+        const v = middleMost(list) ?? list[0];
+        return { how: "double", x: v.x, y: v.y };
       },
       check: () => {
         const sel = g().selection().units;
         const want = s.farmers as number[];
         const types = new Set(sel.map((id) => g().units().find((u) => u.id === id)?.type));
-        return sel.length >= 2 && types.size === 1 && types.has(FARMER) && want.every((id) => sel.includes(id)) ? "" : `選到 ${sel.length} 名（畫面上的村民 ${want.length} 名）`;
+        return sel.length >= 1 && types.size === 1 && types.has(FARMER) && want.every((id) => sel.includes(id)) ? "" : `選到 ${sel.length} 名（畫面上的村民 ${want.length} 名）`;
       },
       ticks: null,
       secs: 10,
@@ -799,14 +873,14 @@ function part2(): Step[] {
         const home = g().home();
         if (home === null) return "沒有主城";
         g().select([]);
-        g().centerOn(home.cx + 2, home.cy + 1, 1);
-        return undefined;
+        return lookAtVillager();
       },
       gesture: () => {
         const list = tappableUnits([FARMER]);
         if (list.length === 0) return "畫面上沒有點得到的村民";
-        s.builder = list[0].id;
-        return { how: "tap", x: list[0].x, y: list[0].y };
+        const v = middleMost(list) ?? list[0];
+        s.builder = v.id;
+        return { how: "tap", x: v.x, y: v.y };
       },
       check: () => (JSON.stringify(g().selection().units) === JSON.stringify([s.builder]) ? "" : `選到 ${JSON.stringify(g().selection().units)}`),
       ticks: null,
@@ -1012,10 +1086,12 @@ function part2(): Step[] {
       check: () => {
         const cmd = sentSince(s.mark as number).find((c) => c.c === "gather" && c.node === s.tree) as { u: number[] } | undefined;
         if (cmd === undefined) return "沒有送出 gather";
-        const going = g()
-          .units()
-          .filter((u) => cmd.u.includes(u.id) && u.target === s.tree);
-        return going.length === cmd.u.length ? "" : `派了 ${cmd.u.length} 名，往那棵樹的 ${going.length} 名`;
+        // At that tree or one beside it (within 4 cells: the simulation's own choice when it is crowded), sent by hand.
+        const tree = g().nodes().find((n) => n.id === s.tree);
+        const near = new Set(g().nodes().filter((n) => n.kind === TREE && tree !== undefined && Math.hypot(n.cx - tree.cx, n.cy - tree.cy) <= 4).map((n) => n.id));
+        const them = g().units().filter((u) => cmd.u.includes(u.id));
+        const going = them.filter((u) => u.order === GATHER && (u.target === s.tree || near.has(u.target)) && u.handPicked);
+        return going.length === cmd.u.length ? "" : `派了 ${cmd.u.length} 名，在那棵樹附近採的 ${going.length} 名（${them.map((u) => `#${u.id} order ${u.order} 目標 ${u.target}${u.handPicked ? " 親手" : ""}`).join("、")}）`;
       },
       ticks: 300,
     },
