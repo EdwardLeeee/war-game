@@ -2020,7 +2020,10 @@ export class WorldRenderer {
       label.visible = true;
     }
     for (let i = labels; i < this.siteLabels.length; i++) this.siteLabels[i].visible = false;
-    this.artStructures?.planned(this.paused ? sites : [], 0.5);
+    // 哨所 being placed (R27 3.1): the building see-through on its green 3 × 3, the way it faces now.
+    const turning = placement?.facing ?? null;
+    const preview = placement !== null && turning !== null ? [{ type: placement.info.type, x: placement.cellX, y: placement.cellY, facing: turning.dir }] : [];
+    this.artStructures?.planned([...(this.paused ? sites : []), ...preview], 0.5);
     // Put away with ✗: smaller and fainter over DROP_MS; reduced motion, only fainter.
     const d = this.dropped;
     if (d !== null) {

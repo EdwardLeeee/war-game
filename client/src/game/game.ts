@@ -83,6 +83,10 @@ import {
   UnitField,
   UnitFlag,
   UnitType,
+  facingOn,
+  type FacingWhy,
+  IDENTITY,
+  spawnCentre,
 } from "../sim.ts";
 import { HIT_RADIUS_PT, MOUSE_ZOOM, START_ZOOM, TILE_PX, UNIT_CORE_HIT_PT } from "../tuning.ts";
 import { BUILDING_NAME, buildingName, CALL_WORD, NODE_NAME, UNIT_NAME } from "../ui/hud/names.ts";
@@ -271,6 +275,9 @@ const EDGE_FADE_M = 0.75;
 /** Orders that end a soldier's attack on a town (攻城打到底, assault.ts); 攻擊 starts one again. */
 /** ＋遠程／＋法師 with nobody near (D-138 B): where each type is trained, and what is said. */
 const CALL_MAKER: Partial<Record<number, number>> = { [UnitType.Ranged]: BuildingType.Range, [UnitType.Mage]: BuildingType.MageHall };
+/** Why the ground turns an outpost so (R27 3.3, the label's words after 自動). */
+const FACING_WHY: Record<string, string> = { bridge: "擋住橋頭", narrow: "擋住窄路", open: "背對主城" };
+
 export const CALL_WAIT_TEXT = {
   kept: (maker: string, unit: string) => `附近沒有${unit}：${maker}會多練一名，練好走進來`,
   none: (maker: string, unit: string) => `沒有${maker}，練不出${unit}`,
@@ -2584,6 +2591,16 @@ export class Game implements GestureHost {
   }
 
   /** 哨所's panel, 歸隊 (ceo 2026-10-26): group i's spearmen there leave it and walk back to the group. */
+  /** 轉向 (R27 section 4): our outpost (going up, done or damaged) 45 degrees clockwise (7, then 0), free and at once. */
+  turnOutpost(building: number): void {
+    const view = this.view;
+    const b = view?.curr?.snap.buildings;
+    const o = view?.buildingRow(building) ?? -1;
+    if (view === null || b === undefined || o < 0 || b[o + BuildingField.owner] !== view.me || b[o + BuildingField.type] !== BuildingType.Outpost) return;
+    this.command({ c: "face", building, dir: (b[o + BuildingField.facing] + 1) % 8 });
+    this.toast("已轉向", "ok");
+  }
+
   outpostOut(building: number, i: number): void {
     const view = this.view;
     const u = view?.curr?.snap.units;
@@ -3193,6 +3210,7 @@ export class Game implements GestureHost {
     this.frameTimes.add(dt, performance.now() - now);
     // ✓ and ✗ follow the preview on screen while the camera pinches or flings (a few style writes).
     if (this.placement?.phase === "confirm") this.showPlaceButtons();
+    this.showFacing();
     prof.add("other", t);
     const header = view.header;
     this.lab.frame(now, dt, {
@@ -3228,6 +3246,7 @@ export class Game implements GestureHost {
     const w = this.world(x, y);
     if (this.placement !== null) {
       this.placement.moveTo(w.x, w.y, view.placement);
+      this.groundFacing();
       this.placement.release();
       this.warnMilitia();
       this.showPlaceButtons();
@@ -4251,8 +4270,11 @@ export class Game implements GestureHost {
     const builders = view.selection.units.filter((id) => view.unitType(id) === UnitType.Farmer);
     this.setMode("normal");
     this.placement = new Placement(info, builders);
+    // 哨所 (R27): it faces the ground's own way for each spot it is dragged to, till 旋轉 turns it.
+    if (type === BuildingType.Outpost && features(view.rules).outpostFacing === true) this.placement.facing = { dir: 0, auto: true, ground: 0, reason: "open" };
     const c = cam.screenToWorld(cam.width / 2, cam.height / 2);
     this.placement.moveTo(c.x, c.y, view.placement);
+    this.groundFacing();
     // 箭樓 (round 7) says where it may go in the same short line (a longer one ran under the group buttons).
     // With outposts on (D-080) the line names them too, as short as before.
     const drag = type !== BuildingType.ArrowTower ? "拖曳預覽到想蓋的位置" : outpostSlots(view.rules) > 0 ? "拖曳箭樓到主城、城鎮或哨所附近" : "拖曳箭樓到主城或治理的城鎮附近";
@@ -4265,6 +4287,7 @@ export class Game implements GestureHost {
   private moveGhost(x: number, y: number): void {
     const w = this.world(x, y);
     this.placement?.moveTo(w.x, w.y, this.view?.placement ?? null);
+    this.groundFacing();
     this.warnMilitia();
     this.overlays.hidePlace();
   }
@@ -4284,6 +4307,43 @@ export class Game implements GestureHost {
     this.overlays.promptWarning(blocked ?? (offTowerLand ? landText : town === null ? null : MILITIA_WARNING));
   }
 
+  /**
+   * 哨所 (R27 3.1): the spot's own way, by the simulation's own function (facingOn) on the ground we know, from our
+   * main city (the client knows no frame: IDENTITY; only exact ties may differ, and its build carries its dir).
+   */
+  private groundFacing(): void {
+    const p = this.placement;
+    const view = this.view;
+    if (p === null || p.facing === null || view === null) return;
+    const spawn = view.map.spawns.find((s) => s.player === view.me);
+    if (spawn === undefined) return;
+    const why = { facing: 0, reason: "open", widths: [], road: -1 } as FacingWhy;
+    facingOn(view.ground, view.map.size, IDENTITY, p.cellX, p.cellY, p.info.size, spawnCentre(IDENTITY, spawn), why);
+    p.setGround(why.facing, why.reason);
+  }
+
+  /** 旋轉 (R27 3.2), or R with a mouse: the outpost being placed 45 degrees clockwise. */
+  rotatePlacement(): void {
+    this.placement?.rotate();
+  }
+
+  /** The outpost's way under its preview (R27 3.3), as it moves; none for other buildings. */
+  private showFacing(): void {
+    const p = this.placement;
+    const cam = this.camera;
+    if (p === null || p.facing === null || cam === null) {
+      this.overlays.showFacing(null, true, "");
+      return;
+    }
+    const r = p.rect();
+    // The footprint's lowest corner on the screen, and its middle across.
+    const corners = [cam.worldToScreen(r.x, r.y), cam.worldToScreen(r.x + r.w, r.y), cam.worldToScreen(r.x, r.y + r.h), cam.worldToScreen(r.x + r.w, r.y + r.h)];
+    const mid = cam.worldToScreen(r.x + r.w / 2, r.y + r.h / 2);
+    const low = Math.max(...corners.map((c) => c.y));
+    const f = p.facing;
+    this.overlays.showFacing({ x: mid.x, y: low }, f.auto, f.auto ? FACING_WHY[f.reason] : "按「旋轉」轉回去");
+  }
+
   private showPlaceButtons(): void {
     const p = this.placement;
     const cam = this.camera;
@@ -4300,6 +4360,7 @@ export class Game implements GestureHost {
       () => this.confirmPlacement(),
       () => this.cancelPlacement(),
       avoid,
+      p.facing === null ? null : () => this.rotatePlacement(),
     );
   }
 

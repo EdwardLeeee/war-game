@@ -36,6 +36,17 @@ export interface BuildingEntry {
    * drawn over those standing on it; the building, then them, then this.
    */
   fronts?: Partial<Record<BuildingState, string>>;
+  /**
+   * art-v7.12 (R27, design/r27/spec.md section 2): the outpost's 8 facings, the k-th facing k (0 east, clockwise on the
+   * screen), each its states, fronts and points; the entry's own are facing 0's.
+   */
+  facings?: { states: Partial<Record<BuildingState, string>>; fronts?: Partial<Record<BuildingState, string>>; stand_m?: [number, number, number][]; shoot_at_m?: [number, number, number][] }[];
+}
+
+/** The entry as facing `facing` draws it (art-v7.12's facings; none, or facing 0: the entry as it is). */
+export function withFacing(e: BuildingEntry, facing: number): BuildingEntry {
+  const f = facing > 0 ? e.facings?.[facing] : undefined;
+  return f === undefined ? e : { ...e, states: f.states, fronts: f.fronts ?? e.fronts, stand_m: f.stand_m ?? e.stand_m, shoot_at_m: f.shoot_at_m ?? e.shoot_at_m };
 }
 
 /** Which camera the pictures were drawn for (D-088): none, the diamond's (art-v2). */

@@ -9,7 +9,7 @@
 
 import { Container, Sprite } from "pixi.js";
 import { type Culture, M_PER_CELL } from "../art/spec.ts";
-import { buildingEntry, buildingFrame, buildingState, type BuildingEntry, cropStage, nodeFrame, type NodeEntry, RUBBLE_FADE_S, RUBBLE_HOLD_S, type Side, viewFits } from "../art/structures.ts";
+import { buildingEntry, buildingFrame, buildingState, type BuildingEntry, cropStage, nodeFrame, type NodeEntry, RUBBLE_FADE_S, RUBBLE_HOLD_S, type Side, viewFits, withFacing } from "../art/structures.ts";
 import { buildingDepth, coverPicture, holding, inAFootprint } from "./building-depth.ts";
 import type { PictureMask } from "./picture-mask.ts";
 import { buildingFront, depthOf, nodeFront } from "./depth.ts";
@@ -182,14 +182,15 @@ export class ArtStructures {
     return this.art.buildings[want] !== undefined ? want : want === "E" ? "W" : "E";
   }
 
-  private entry(type: number, owner: number): { side: Side; entry: BuildingEntry } | null {
+  /** `facing`: an outpost's (R27, BuildingField.facing; art-v7.12's facings), 0 for every other. */
+  private entry(type: number, owner: number, facing = 0): { side: Side; entry: BuildingEntry } | null {
     const side = this.side(type, owner);
     const json = this.art.buildings[side];
     // The rules' size for this map (the big city's tower is 3 × 3 with neighbouring spawns, D-074).
     // Type 9 is the big city's tower (TownTower) until D-100's keeps are on, then the keep (by name, ui).
     const named = type === BuildingType.Keep && this.view.rules.features?.keep === true ? "Keep" : undefined;
     const entry = json === undefined ? undefined : buildingEntry(json, type, this.view.rules.buildings[type]?.size, named);
-    return entry === undefined ? null : { side, entry };
+    return entry === undefined ? null : { side, entry: type === BuildingType.Outpost ? withFacing(entry, facing) : entry };
   }
 
   /**
@@ -200,7 +201,7 @@ export class ArtStructures {
   shootFrom(o: number, toX: number, toY: number): { x: number; y: number; lift: number } | null {
     const b = this.view.curr?.snap.buildings;
     if (b === undefined) return null;
-    const found = this.entry(b[o + B.type], b[o + B.owner]);
+    const found = this.entry(b[o + B.type], b[o + B.owner], b[o + B.facing]);
     const points = found?.entry.shoot_at_m ?? [];
     if (found === null || points.length === 0) return null;
     const size = found.entry.footprint[0];
@@ -249,7 +250,7 @@ export class ArtStructures {
     const b = (this.view.curr as NonNullable<GameView["curr"]>).snap.buildings;
     const type = b[o + B.type];
     const owner = b[o + B.owner];
-    const found = this.entry(type, owner);
+    const found = this.entry(type, owner, b[o + B.facing]);
     const s = this.slot(i);
     if (found === null) {
       this.hide(s);
@@ -313,7 +314,7 @@ export class ArtStructures {
    * Buildings ordered and not on the map yet (R6-31: the game paused, they wait for 繼續): each
    * finished, see-through, in the player's colours. Not tapped, and units are not behind them.
    */
-  planned(sites: readonly { type: number; x: number; y: number }[], alpha: number): void {
+  planned(sites: readonly { type: number; x: number; y: number; facing?: number }[], alpha: number): void {
     for (let i = 0; i < Math.max(sites.length, this.planSlots.length); i++) {
       const site = sites[i];
       if (site === undefined) {
@@ -322,7 +323,7 @@ export class ArtStructures {
       }
       while (this.planSlots.length <= i) this.planSlots.push(this.newSlot());
       const s = this.planSlots[i];
-      const found = this.entry(site.type, this.view.me);
+      const found = this.entry(site.type, this.view.me, site.facing ?? 0);
       if (found === null) {
         this.hide(s);
         continue;
@@ -429,7 +430,7 @@ export class ArtStructures {
     const b = snap.buildings;
     const now = new Map<number, Seen>();
     for (let o = 0; o < b.length; o += BUILDING_STRIDE) {
-      const found = this.entry(b[o + B.type], b[o + B.owner]);
+      const found = this.entry(b[o + B.type], b[o + B.owner], b[o + B.facing]);
       if (found === null) continue;
       const id = b[o + B.id];
       const seen: Seen = { ...found, cellX: b[o + B.cellX], cellY: b[o + B.cellY], size: found.entry.footprint[0], remembered: (b[o + B.flags] & BuildingFlag.Remembered) !== 0 };

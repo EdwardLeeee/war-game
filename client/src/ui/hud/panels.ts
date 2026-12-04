@@ -103,6 +103,8 @@ export interface PanelHost {
   /** 哨所 (D-080): its spearmen by group (null: in no group), and 歸隊 for one group's (ceo 2026-10-26). */
   outpostGroups(building: number): { group: number | null; n: number }[];
   outpostOut(building: number, group: number): void;
+  /** 轉向 (R27 section 4): our outpost 45 degrees clockwise, at once. */
+  turnOutpost(building: number): void;
   /** A line in the message strip. */
   notify(text: string): void;
   /** 撤退 with units selected: pick where to (D-059). */
@@ -1247,7 +1249,7 @@ export class SelectionInfo {
       });
     }
     // 哨所 (D-080): how many spearmen stand guard, ＋槍兵, 全部離開; then 攻擊／堅守 and what the one on means.
-    const outpost = own && type === BuildingType.Outpost && outpostSlots(view.rules) > 0 ? this.outpostRows(id, pressed) : null;
+    const outpost = own && type === BuildingType.Outpost && outpostSlots(view.rules) > 0 ? this.outpostRows(id, pressed, features(view.rules).outpostFacing === true) : null;
     // 市場 (D-101): our finished market's 買／賣 (the key above rebuilds the panel when it is finished).
     const market = own && type === BuildingType.Market && b0[o0 + B.progress] >= 1000 && marketOn(view.rules) ? this.marketRows(view, pressed) : null;
     let headBar: ((f: number) => void) | null = null;
@@ -1349,7 +1351,7 @@ export class SelectionInfo {
   }
 
   /** 哨所 (D-080): the rows of our outpost's panel. Returns the update. */
-  private outpostRows(id: number, pressed: HTMLElement[]): () => void {
+  private outpostRows(id: number, pressed: HTMLElement[], turns: boolean): () => void {
     // R13-01 B 7b: the squares (3 × 3, those hiding in it), how many of how many and whose; then
     // ＋槍兵, 全部離開, 攻擊／堅守; what the one on means under them.
     const top = el("div", this.el, "sel-garrison seat-row");
@@ -1369,6 +1371,14 @@ export class SelectionInfo {
     // 攻擊 in red as 進攻 (D-080); 堅守 as it is everywhere.
     const attack = button(row, "攻擊", "", () => this.host.command({ c: "outpost_mode", building: id, hold: false }), `chip ${ORDER_TONE.advance}${this.formal ? " red" : ""}`);
     const hold = button(row, "堅守", "", () => this.host.command({ c: "outpost_mode", building: id, hold: true }), this.formal ? "chip gold" : "chip");
+    // 轉向 last (R27 section 4, ceo 2026-11-28: while it goes up too, every facing has its pictures): ↻ and the word, R.
+    if (turns) {
+      const turn = button(row, "轉向", "", () => this.host.turnOutpost(id), "chip secondary outpost-turn");
+      turn.prepend(icon("rotate"));
+      turn.setAttribute("aria-label", "轉向");
+      turn.dataset.hotkey = "R";
+      turn.dataset.hotkeyFixed = "";
+    }
     // What the mode on means, as tall as the other mode's words would be (ceo 2026-12-01: 堅守's are a line shorter at
     // the app's width, so 攻擊／堅守 and the row with them moved 16 px under the finger as the line went): the other's in
     // the same place, unseen (style.css).

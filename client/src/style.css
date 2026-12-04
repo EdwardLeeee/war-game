@@ -425,6 +425,56 @@ a {
   color: #fff;
 }
 
+/* 旋轉 (R27 3.2): the ↻ icon 20 × 20 over 「旋轉」 12 px bold, 1 px apart, the secondary button's brown. */
+.place-confirm .place-rotate {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.place-confirm .place-rotate svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.place-confirm .place-rotate[hidden] {
+  display: none;
+}
+
+/* The outpost's way under its preview (R27 3.3): 自動 gold, 轉過 pale; not tapped, one line. */
+.place-facing {
+  position: absolute;
+  transform: translateX(-50%);
+  padding: 3px 10px 4px;
+  border-radius: 12px;
+  background: #f2c862;
+  color: #2a1a08;
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 0 0 1.5px rgba(40, 26, 10, 0.85), 0 2px 5px rgba(0, 0, 0, 0.45);
+}
+
+.place-facing.turned {
+  background: #f3ead8;
+}
+
+.place-facing .why {
+  margin-left: 4px;
+  font-weight: 400;
+}
+
 .toast {
   position: absolute;
   /* Drawn over the dialogs: the message answers a tap there (留守 −／+). It lets taps through (#hud). */

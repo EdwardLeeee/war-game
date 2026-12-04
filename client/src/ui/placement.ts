@@ -7,6 +7,21 @@ import { TILE_PX } from "../tuning.ts";
 
 export type PlacementPhase = "dragging" | "confirm";
 
+/** Why the ground turns an outpost the way it does (sim/src/core/facing.ts FacingWhy's reason). */
+export type FacingReason = "bridge" | "narrow" | "open";
+
+/**
+ * 哨所 (R27, design/r27/spec.md 3.1): the way it faces, 0-7 (0 east, clockwise on the screen), and whether it follows the
+ * ground (自動: as it is dragged, the spot's own way, `ground`) or was turned (轉過: it keeps its way as it is dragged);
+ * on the spot's own way again, 自動 again. `reason`: the spot's (the label's 擋住橋頭, 擋住窄路, 背對主城).
+ */
+export interface PlaceFacing {
+  dir: number;
+  auto: boolean;
+  ground: number;
+  reason: FacingReason;
+}
+
 export class Placement {
   readonly info: Pick<BuildingInfo, "type" | "size">;
   readonly builders: number[];
@@ -14,6 +29,8 @@ export class Placement {
   cellY = 0;
   valid = false;
   phase: PlacementPhase = "dragging";
+  /** An outpost that turns (R27; features.outpostFacing): its way; null for every other building (no dir). */
+  facing: PlaceFacing | null = null;
   /** The town whose militia reach the site (離民兵太近), set by Game; null when none. */
   militia: number | null = null;
 
@@ -36,6 +53,26 @@ export class Placement {
     this.phase = "confirm";
   }
 
+  /** The spot's own way (the game works it out as the preview moves): followed while 自動; met again, 自動 again. */
+  setGround(dir: number, reason: FacingReason): void {
+    const f = this.facing;
+    if (f === null) return;
+    f.ground = dir;
+    f.reason = reason;
+    if (f.auto || f.dir === dir) {
+      f.dir = dir;
+      f.auto = true;
+    }
+  }
+
+  /** 旋轉 (R27 3.2): 45 degrees clockwise (7, then 0); on the spot's own way, 自動 again. */
+  rotate(): void {
+    const f = this.facing;
+    if (f === null) return;
+    f.dir = (f.dir + 1) % 8;
+    f.auto = f.dir === f.ground;
+  }
+
   revalidate(grid: PlacementGrid | null): void {
     this.valid = grid !== null && checkPlacement(grid, this.info, this.cellX, this.cellY) === 0 && towerLandOk(grid, this.info, this.cellX, this.cellY);
   }
@@ -44,7 +81,8 @@ export class Placement {
   /** The build order; with no farmers chosen the simulation sends the nearest ones (D-024). */
   confirm(): CommandBody | null {
     if (!this.valid) return null;
-    return { c: "build", u: this.builders, type: this.info.type, x: this.cellX, y: this.cellY };
+    // An outpost the way it faces now (R27 section 6: build's dir).
+    return this.facing === null ? { c: "build", u: this.builders, type: this.info.type, x: this.cellX, y: this.cellY } : { c: "build", u: this.builders, type: this.info.type, x: this.cellX, y: this.cellY, dir: this.facing.dir };
   }
 
   /** Footprint in world px, for drawing and for placing ✓ and ✗ beside it. */
