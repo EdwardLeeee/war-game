@@ -3908,10 +3908,12 @@ export class Game implements GestureHost {
       }
       switch (it.kind) {
         case "select":
+          if (view.selection.building !== null || view.selection.units.join(",") !== it.units.join(",")) view.selectionEpoch++;
           view.selection = { units: it.units, building: null };
           view.inspected = null;
           break;
         case "selectBuilding":
+          if (view.selection.building !== it.id || view.selection.units.length > 0) view.selectionEpoch++;
           view.selection = { units: [], building: it.id };
           view.inspected = null;
           break;
@@ -3924,6 +3926,7 @@ export class Game implements GestureHost {
           if (it.pick.kind === "town" && view.townAwaitsMyChoice(it.pick.id) && this.pending.townChoice(it.pick.id) === null && !this.governWaits.has(it.pick.id)) this.hud.openTownChoice(it.pick.id);
           break;
         case "clear":
+          if (view.selection.building !== null || view.selection.units.length > 0) view.selectionEpoch++;
           view.selection = { units: [], building: null };
           view.inspected = null;
           break;
@@ -4298,6 +4301,9 @@ export class Game implements GestureHost {
   }
 
   setMode(mode: Mode): void {
+    // 攻擊, 移動 and 進駐 are for those selected: nobody selected (all of them fell while the button was held: it stays till
+    // the finger lifts, ceo 2026-12-06), none (as retreatSelection; 進駐 opened would shut on its next look, enterRefresh).
+    if ((mode === "advance" || mode === "retreat" || mode === "enter") && (this.view?.selection.units.length ?? 0) === 0) return;
     if (this.mode === "enter" && mode !== "enter") {
       this.enterNow = [];
       this.enterPan = null;
