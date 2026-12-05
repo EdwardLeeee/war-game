@@ -21,6 +21,7 @@ import type { GameTimeline } from "../sim.ts";
 import { HIT_RADIUS_PT, TILE_PX } from "../tuning.ts";
 import { FIXED_TO_PX } from "../view/view.ts";
 import { MockPort } from "../mock/mock-port.ts";
+import { holdMaxForTest } from "../ui/hud/press-hold.ts";
 import type { Game } from "./game.ts";
 
 export interface GameHook {
@@ -118,6 +119,8 @@ export interface GameHook {
   groupInfo(): { ids: number[]; want: Record<number, number>; saved: number; refill: boolean; recruits: number[] }[];
   /** Fake world only: remove own units (as if they fell). */
   remove(ids: number[]): void;
+  /** A press on the panels holds this long at most (ui/hud/press-hold.ts: 4 s otherwise). */
+  holdMax(ms: number): void;
   /** Fake world only: a building's hit points (a gate damaged, D-096). */
   damage(id: number, hp: number): void;
   /** Fake world only: a finished building of ours of this type at (cx, cy), 自動訓練 on (D-138 B: a range); its id. */
@@ -385,6 +388,7 @@ export function gameHook(game: Game): GameHook {
     remove: (ids) => {
       if (game.portForTest instanceof MockPort) game.portForTest.remove(ids);
     },
+    holdMax: (ms) => holdMaxForTest(ms),
     strike: (ids, target) => {
       if (game.portForTest instanceof MockPort) game.portForTest.strike(ids, target);
     },
