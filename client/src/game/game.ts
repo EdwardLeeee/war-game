@@ -4301,9 +4301,9 @@ export class Game implements GestureHost {
   }
 
   setMode(mode: Mode): void {
-    // 攻擊 and 移動 are for those selected: nobody selected (all of them fell while 攻擊 was held: its button stays till
-    // the finger lifts, ceo 2026-12-06), none (as retreatSelection).
-    if ((mode === "advance" || mode === "retreat") && (this.view?.selection.units.length ?? 0) === 0) return;
+    // 攻擊, 移動 and 進駐 are for those selected: nobody selected (all of them fell while the button was held: it stays till
+    // the finger lifts, ceo 2026-12-06), none (as retreatSelection; 進駐 opened would shut on its next look, enterRefresh).
+    if ((mode === "advance" || mode === "retreat" || mode === "enter") && (this.view?.selection.units.length ?? 0) === 0) return;
     if (this.mode === "enter" && mode !== "enter") {
       this.enterNow = [];
       this.enterPan = null;

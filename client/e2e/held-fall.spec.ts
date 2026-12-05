@@ -29,8 +29,8 @@ test.afterEach(() => {
 });
 
 /** A game in the fake world, going (a unit taken out shows with its next tick); our soldiers selected, their ids. */
-async function soldiersSelected(page: Page): Promise<number[]> {
-  await page.goto("./?test=1&mock=1&tps=20&res=0.5");
+async function soldiersSelected(page: Page, more = ""): Promise<number[]> {
+  await page.goto(`./?test=1&mock=1&tps=20&res=0.5${more}`);
   await page.getByRole("button", { name: "開始", exact: true }).tap();
   await page.waitForFunction(() => window.__proto?.ready === true && window.__proto.screen === "battle");
   await page.waitForFunction(() => (window.__proto?.game?.header().tick ?? 0) > 5);
@@ -162,4 +162,15 @@ test("按著攻擊時選取的兵全部倒下：放開，click 送到；沒有�
   expect(await page.evaluate(() => window.__proto?.game?.mode())).toBe("normal");
   await expect(page.locator(".sel-bar")).toBeHidden(FRAME);
   await expect(page.getByRole("button", { name: /^攻擊/ })).toBeHidden(FRAME);
+});
+
+test("按著進駐時選取的兵全部倒下：放開，click 送到；沒有人可以進駐，不進進駐模式、沒有標籤", async ({ page }) => {
+  // 進駐 on (outposts, towers, the main city taking ranged), as cursor.spec.
+  const ids = await soldiersSelected(page, "&r7=1&outpost=1&hide=1");
+  await watch(page, "進駐");
+  await holdWhileFalling(page, /^進駐/, ids, []);
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => window.__proto?.game?.mode())).toBe("normal");
+  expect(await page.locator(".enter-layer .enter-arrow, .enter-layer button").count()).toBe(0);
+  await expect(page.locator(".sel-bar")).toBeHidden(FRAME);
 });
