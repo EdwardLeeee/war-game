@@ -48,6 +48,7 @@ import { costText } from "../../game/govern-wait.ts";
 import { Minimap } from "./minimap.ts";
 import { armyText, buildingName, clock, GAME_OVER_REASON, UNIT_NAME } from "./names.ts";
 import { CommandArea, PLUNDERED_TEXT, ResourceBar, SelectionInfo } from "./panels.ts";
+import { pressHeld } from "./press-hold.ts";
 import type { HotKey } from "../../input/hotkeys.ts";
 import { hasMouse, keyOn, MOUSE_QUERY, paintBadges, pressByKey, reachable } from "./keys.ts";
 import { Tips } from "./tips.ts";
@@ -280,6 +281,8 @@ export class Hud {
     this.cleanups.push(() => this.tips.destroy());
 
     const host = {
+      // The panels not built again under a finger, nor while they scroll (press-hold.ts; ceo 2026-12-06, A).
+      pressHeld,
       view: () => game.view,
       pending: () => game.pending,
       paused: () => game.paused,
@@ -909,6 +912,8 @@ export class Hud {
         continue;
       }
       shown++;
+      // None new under a finger on a button: a button showing as it is pressed, iOS sends it no click (press-hold.ts).
+      if (a.arrow === null && pressHeld()) continue;
       if (a.arrow === null) {
         const b = btn(this.arrowLayer, "", () => {
           this.game.camera?.centerOn(a.wx, a.wy);
