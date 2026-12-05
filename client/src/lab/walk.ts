@@ -87,8 +87,8 @@ declare global {
   }
 }
 
-/** The parts this page has (the first PR: 1–3, the second 4–6; ceo 2026-12-02). */
-const PARTS = 6;
+/** The parts this page has (the first PR: 1–3, the second 4–6, the third 7; ceo 2026-12-02). */
+const PARTS = 7;
 /** A gesture not come in this long: the machine's (taps took 81–88 s on mobile's starved 7 GB runners). */
 const DELIVER_MS = 150_000;
 /** The line rewritten at least this often while waiting (mobile stops a part after 60 s of no change). */
@@ -450,15 +450,17 @@ function pinchBox(): DOMRect | null {
   }
   // The largest of these, centred a little above the middle, with only the battlefield under its corners and middle. Not
   // under 300 × 160: closing, XCUITest's fingers start some 10 px in from its corners (mobile's run 46714328133), and a
-  // smaller box leaves too little to measure.
-  for (const [w, h] of [
-    [360, 200],
-    [340, 190],
-    [320, 180],
-    [300, 160],
+  // smaller box leaves too little to measure. Lower down after them: the tutorial's card over the top of the middle (part 7).
+  for (const [w, h, dy] of [
+    [360, 200, -15],
+    [340, 190, -15],
+    [320, 180, -15],
+    [300, 160, -15],
+    [300, 160, 25],
+    [300, 160, 45],
   ]) {
     const left = Math.round(innerWidth / 2 - w / 2);
-    const top = Math.round(innerHeight / 2 - h / 2 - 15);
+    const top = Math.round(innerHeight / 2 - h / 2 + dy);
     const pts = [
       [left + 4, top + 4],
       [left + w - 4, top + 4],
@@ -2429,17 +2431,301 @@ function part6(): Step[] {
   ];
 }
 
-const PART_STEPS: Record<number, () => Step[]> = { 1: part1, 2: part2, 3: part3, 4: part4, 5: part5, 6: part6 };
+// --- part 7: 新手教學 ------------------------------------------------------------------------------------------------
+
+type TutorState = NonNullable<ReturnType<NonNullable<Window["__proto"]>["tutorial"]>>;
+/** Where the tutorial is (its step, phase and frame), or null when none runs. */
+const tut = (): TutorState | null => window.__proto?.tutorial() ?? null;
+/** The card's 帶我去看: its target off the screen. */
+const goSee = (): HTMLElement | null => button(/^帶我去看$/, document.querySelector(".tut-card") ?? document);
+/** Ticked on the card's list (step 1: 拖動畫面, 兩指縮放). */
+const ticked = (what: string) => [...document.querySelectorAll(".tut-card .tut-list .ok")].some((e) => (e.textContent ?? "").trim() === what);
+/** The tutorial at this phase, the step not done yet, and a frame or 帶我去看 on the card: what the next step touches is up. */
+function atPhase(id: string): string {
+  const t = tut();
+  if (t === null) return "沒有教學";
+  if (t.phase !== id || t.done) return `教學在 ${t.phase}${t.done ? "（做得好，等下一步）" : ""}，要 ${id}`;
+  return t.target !== null || goSee() !== null ? "" : `教學在 ${id}，還沒有框，也沒有帶我去看`;
+}
+/** What is at the middle of the tutorial's frame (null: no frame). */
+function framed(): Element | null {
+  const b = tut()?.target?.box;
+  return b == null ? null : document.elementFromPoint(b.x + b.w / 2, b.y + b.h / 2);
+}
+/** On a 進駐 tag: they take no pointer events (the battlefield's tap finds the tag by its place: enter-layer.ts). */
+function onTag(x: number, y: number): boolean {
+  return [...document.querySelectorAll(".enter-tag:not(.off), .enter-chip")].some((e) => {
+    const r = e.getBoundingClientRect();
+    return visible(e) && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  });
+}
+/** The middle of the tutorial's frame on a 進駐 tag. */
+function framedTag(): boolean {
+  const b = tut()?.target?.box;
+  return b != null && onTag(b.x + b.w / 2, b.y + b.h / 2);
+}
+let lastFrame = "";
+/**
+ * A tap in the middle of what the tutorial frames, as a player does what the card says; `inside`: what must be there (a
+ * selector, or a test of the point). Only once the frame is where it was at the look before (the camera may still be
+ * going there: 帶我去看, a phase's focus).
+ */
+function tapFramed(what: string, inside: string | ((x: number, y: number) => boolean)): Gesture | string {
+  const b = tut()?.target?.box;
+  if (b == null) return goSee() !== null ? `「${what}」不在畫面上（卡片上有帶我去看）` : `教學沒有框住「${what}」`;
+  const at = [b.x, b.y, b.w, b.h].map((n) => Math.round(n)).join(",");
+  if (at !== lastFrame) {
+    lastFrame = at;
+    return `框還在動（${what}）`;
+  }
+  const x = b.x + b.w / 2;
+  const y = b.y + b.h / 2;
+  if (!inSafe(x, y)) return `框住的「${what}」在安全區外（${round(x)},${round(y)}）`;
+  const el = document.elementFromPoint(x, y);
+  if (typeof inside === "string" ? el?.closest(inside) == null : !inside(x, y)) return `框的中間不是「${what}」，是 ${describe(el)}`;
+  return { how: "tap", x: round(x), y: round(y) };
+}
+
+/**
+ * Part 7, 新手教學 (R25, D-151): its nine steps done as the card says, each tap in its frame: 看地圖 (drag, pinch, the
+ * minimap), 採集, 蓋兵營, 練兵, 選兵和移動 (a box), 編軍團, 守家, 打城鎮 (治理, 進駐), 打下對手主城; then 開始第一局. As a
+ * player has it: the tutorial's own map, the computer on (no ai=0), 100 ticks a second (as tutorial.spec.ts).
+ */
+function part7(): Step[] {
+  const s: Record<string, unknown> = {};
+  const g = () => hook();
+  const SIEGE_WORKS = 14;
+  const own = (type: number) => g().buildings().find((b) => b.owner === g().me() && b.type === type) ?? null;
+  const phaseNote = () => {
+    const t = tut();
+    return t === null ? "沒有教學" : `教學在 ${t.phase}${t.done ? "（做得好）" : ""}${t.finished ? "（完成）" : ""}`;
+  };
+  // A tap where the tutorial frames, judged by what comes after it.
+  const tap = (id: string, label: string, what: string, inside: string | ((x: number, y: number) => boolean), check: () => string, ticks: number | null, secs: number, more: Partial<Step> = {}): Step => ({
+    id,
+    label,
+    gesture: () => tapFramed(what, inside),
+    check,
+    ticks,
+    secs,
+    needed: true,
+    ...more,
+  });
+  // Tapped only when the tutorial frames it (全軍 while nobody is selected, 編隊 1 …); else nothing to do.
+  const ifFramed = (id: string, label: string, what: string, inside: string, check: () => string): Step => ({
+    id,
+    label,
+    gesture: () => (framed()?.closest(inside) != null ? tapFramed(what, inside) : null),
+    check,
+    ticks: null,
+    secs: 20,
+    needed: true,
+  });
+  const notArmy = () => (framed()?.closest(".army-btn") == null && (tut()?.target != null || goSee() !== null) ? "" : `${phaseNote()}，框在 ${describe(framed())}`);
+  // 帶我去看 while the target is off the screen: the camera there, the frame on it.
+  const seeIt = (id: string, what: string): Step => ({
+    id,
+    label: `帶我去看${what}（不在畫面上時）`,
+    gesture: () => (tut()?.target == null && goSee() !== null ? tapOn(goSee(), "帶我去看") : null),
+    check: () => (tut()?.target != null ? "" : `${what}沒有框（${goSee() !== null ? "還有帶我去看" : "也沒有帶我去看"}）`),
+    ticks: null,
+    secs: 20,
+    needed: true,
+  });
+  const at = (...ids: string[]) => () => (ids.includes(tut()?.phase ?? "") ? "" : `${phaseNote()}，要 ${ids.join(" 或 ")}`);
+  return [
+    {
+      id: "tutorial",
+      label: "新手教學：教學的地圖，第 1 步看地圖",
+      gesture: () => tapOn(document.getElementById("tutorial-start"), "新手教學"),
+      // Its frame only once dragged and pinched (the whole battlefield is the lesson till then).
+      check: () => (window.__proto?.ready === true && window.__proto.screen === "battle" && tut()?.phase === "1" && tut()?.done === false ? "" : `教學還沒開始（${phaseNote()}）`),
+      ticks: null,
+      secs: 90,
+      needed: true,
+    },
+    // 1 看地圖: the list ticks each.
+    {
+      id: "tut-drag",
+      label: "1 看地圖：拖動畫面",
+      gesture: () => {
+        const c = g().centreCell();
+        const a = g().cellToScreen(Math.floor(c.x), Math.floor(c.y));
+        const b = { x: a.x - 200, y: a.y - 40 };
+        if (!onField(a.x, a.y) || !onField(b.x, b.y)) return `拖的起點或終點不在戰場上（${describe(document.elementFromPoint(a.x, a.y))}、${describe(document.elementFromPoint(b.x, b.y))}）`;
+        return { how: "drag", x: round(a.x), y: round(a.y), x2: round(b.x), y2: round(b.y), hold: 0, ms: 400, end: 250 };
+      },
+      check: () => (ticked("拖動畫面") ? "" : "清單的「拖動畫面」沒有打勾"),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "tut-pinch",
+      label: "兩指縮放",
+      prepare: () => (pinchBox() === null ? "畫面中間找不到沒有介面的地方放捏合的框" : undefined),
+      gesture: () => {
+        const r = pinchBox();
+        return r === null ? "沒有捏合的框" : { how: "pinch", x: round(r.x + r.width / 2), y: round(r.y + r.height / 2), scale: 2, ms: 600, el: "walk-pinch" };
+      },
+      check: () => (ticked("兩指縮放") ? "" : "清單的「兩指縮放」沒有打勾"),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    tap("tut-map", "按地圖", "地圖", ".map-btn", () => (document.querySelector(".minimap.closed") === null && framed()?.closest(".minimap") != null ? "" : `小地圖${document.querySelector(".minimap.closed") === null ? "開了，框在 " + describe(framed()) : "沒有打開"}`), null, 10),
+    tap("tut-minimap", "點小地圖：畫面跳過去，第 2 步採集", "小地圖", ".minimap", () => atPhase("2a"), null, 20),
+    // 2 採集.
+    tap("tut-villager", "2 採集：點框住的村民", "村民", "#stage", () => atPhase("2b"), null, 20),
+    tap("tut-tree", "點框住的樹：村民去砍，第 3 步蓋兵營", "樹", "#stage", () => atPhase("3a"), null, 20),
+    // 3 蓋兵營: the camera by the main city first, so that the preview comes up there and the spot is on the screen.
+    tap("tut-build", "3 蓋兵營：建造", "建造", ".cmds", () => atPhase("3b"), null, 20),
+    tap("tut-barracks", "兵營：出現預覽", "兵營", ".cmds", () => (tut()?.phase === "3c" && g().placement() !== null ? "" : `${phaseNote()}，預覽 ${JSON.stringify(g().placement())}`), null, 20, {
+      prepare: () => {
+        const home = g().home();
+        if (home === null) return "沒有主城";
+        g().centerOn(home.cx + 4, home.cy + 4, 1.1);
+        const spot = g().buildSpotNear(BARRACKS, home.cx + 6, home.cy + 4);
+        if (spot === null) return "主城旁找不到能蓋兵營的地方";
+        s.spot = spot;
+        return undefined;
+      },
+    }),
+    {
+      id: "tut-drag-ghost",
+      label: "把預覽拖到主城旁的空地",
+      gesture: () => {
+        const p = g().placement();
+        if (p === null) return "沒有預覽";
+        const spot = s.spot as { x: number; y: number };
+        const a = g().cellToScreen(p.cellX + 1, p.cellY + 1);
+        const b = g().cellToScreen(spot.x + 1, spot.y + 1);
+        if (!onField(a.x, a.y) || !onField(b.x, b.y)) return `拖的起點或終點不在戰場上（${describe(document.elementFromPoint(a.x, a.y))}、${describe(document.elementFromPoint(b.x, b.y))}）`;
+        return { how: "drag", x: round(a.x), y: round(a.y), x2: round(b.x), y2: round(b.y), hold: 0, ms: 400, end: 150 };
+      },
+      check: () => {
+        const p = g().placement();
+        const spot = s.spot as { x: number; y: number };
+        return p !== null && p.cellX === spot.x && p.cellY === spot.y && p.valid && p.phase === "confirm" ? "" : `預覽：${JSON.stringify(p)}，要 ${spot.x},${spot.y}`;
+      },
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    tap("tut-confirm", "✓：兵營的工地", "✓", ".place-ok", () => (own(BARRACKS) !== null && at("3d")() === "" ? "" : `工地 ${own(BARRACKS) !== null}，${phaseNote()}`), 300, 20),
+    { id: "tut-built", label: "兵營蓋好：第 4 步練兵", gesture: () => null, check: () => atPhase("4a"), ticks: 4000, secs: 120, needed: true },
+    // 4 練兵.
+    tap("tut-tap-barracks", "4 練兵：點兵營", "兵營", "#stage", () => (g().selection().building === own(BARRACKS)?.id && framed()?.closest(".cmds") != null ? "" : `選到建築 ${String(g().selection().building)}，框在 ${describe(framed())}`), null, 10),
+    tap("tut-train", "訓練槍兵按 5 下", "訓練槍兵", ".cmds", at("4b", "5a"), 300, 20, {
+      gesture: () => {
+        const t = tapFramed("訓練槍兵", ".cmds");
+        return typeof t === "string" ? t : { ...t, times: 5, gap: 400 };
+      },
+    }),
+    { id: "tut-trained", label: "5 名槍兵練好：第 5 步選兵和移動", gesture: () => null, check: () => atPhase("5a"), ticks: 4000, secs: 120, needed: true },
+    // 5 選兵和移動: from a corner of the frame round them, on open ground, to the one across.
+    {
+      id: "tut-box",
+      label: "5 選兵和移動：長按拉框，把兵框起來",
+      gesture: () => {
+        const b = tut()?.target?.box;
+        if (b == null) return "教學沒有框住兵";
+        const x0 = b.x + 6;
+        const y0 = b.y + 6;
+        const x1 = b.x + b.w - 6;
+        const y1 = b.y + b.h - 6;
+        const corners = [
+          [x0, y0, x1, y1],
+          [x1, y1, x0, y0],
+          [x1, y0, x0, y1],
+          [x0, y1, x1, y0],
+        ];
+        const pick = corners.find(([ax, ay, bx, by]) => onField(ax, ay) && onField(bx, by) && g().pickAt(ax, ay) === null);
+        if (pick === undefined) return "框的角不在空地上";
+        const [ax, ay, bx, by] = pick;
+        return { how: "drag", x: round(ax), y: round(ay), x2: round(bx), y2: round(by), hold: 600, ms: 400, end: 0 };
+      },
+      check: () => atPhase("5b"),
+      ticks: null,
+      secs: 20,
+      needed: true,
+    },
+    tap("tut-rally", "點發亮的地方：兵走過去，第 6 步編軍團", "發亮的地方", "#stage", () => atPhase("6a"), 2000, 60),
+    // 6 編軍團.
+    tap("tut-group", "6 編軍團：按 1", "1", ".groups", () => (tut()?.phase === "6b" && framed()?.closest(".sel-info") != null ? "" : `${phaseNote()}，框在 ${describe(framed())}`), null, 20),
+    tap("tut-replace", "改成剛才選的：第 7 步守家", "改成剛才選的", ".sel-info", () => atPhase("7a"), null, 20),
+    // 7 守家: the computer's squad comes (core's near_home).
+    tap("tut-retreat", "7 守家：敵人來了，按全軍撤退", "全軍撤退", ".retreat-all-btn", at("7b", "8a"), 300, 20),
+    { id: "tut-foes", label: "敵人走近：框住敵人（或全軍、帶我去看）", gesture: () => null, check: () => atPhase("7b"), ticks: 3000, secs: 60, needed: true },
+    ifFramed("tut-army-7", "全軍（沒選著兵時，教學先框它）", "全軍", ".army-btn", notArmy),
+    seeIt("tut-see-foe", "敵人"),
+    tap("tut-foe", "點框住的敵人：軍團去打，打光，第 8 步打城鎮", "敵人", "#stage", () => atPhase("8a"), 6000, 120),
+    // 8 打城鎮: 治理, then 進駐.
+    ifFramed("tut-army-8", "8 打城鎮：全軍（沒選著兵時，教學先框它）", "全軍", ".army-btn", notArmy),
+    seeIt("tut-see-town", "小鎮"),
+    tap("tut-town", "點框住的小鎮：打倒民兵、攻下，問搶還是治理", "小鎮", "#stage", () => atPhase("8b"), 8000, 150),
+    tap("tut-govern", "治理（卡片在左邊）", "治理", ".dialog", at("8c", "8d"), 300, 20),
+    { id: "tut-repaired", label: "城修好：選軍團按進駐", gesture: () => null, check: () => atPhase("8d"), ticks: 1500, secs: 60, needed: true },
+    ifFramed("tut-group-8", "按 1（沒選著兵時，教學先框它）", "1", ".groups", () => (framed()?.closest(".cmds") != null ? "" : `${phaseNote()}，框在 ${describe(framed())}`)),
+    tap("tut-enter", "進駐：小鎮亮起來、有標籤", "進駐", ".cmds", () => (g().mode() === "enter" && framedTag() ? "" : `模式 ${g().mode()}，框在 ${describe(framed())}（不在標籤上）`), null, 20),
+    tap("tut-tag", "點小鎮的標籤：軍團進城守著，第 9 步打下對手主城", "小鎮的標籤", onTag, () => atPhase("9a"), 600, 30),
+    // 9 打下對手主城: core's siege works (siege), two engines, then everyone at the computer's main city.
+    tap("tut-works", "9 打下對手主城：點砲坊", "砲坊", "#stage", () => (g().selection().building === own(SIEGE_WORKS)?.id && framed()?.closest(".cmds") != null ? "" : `選到建築 ${String(g().selection().building)}，框在 ${describe(framed())}`), null, 10),
+    tap("tut-siege", "訓練攻城砲按 2 下", "訓練攻城砲", ".cmds", at("9b", "9c"), 300, 20, {
+      gesture: () => {
+        const t = tapFramed("訓練攻城砲", ".cmds");
+        return typeof t === "string" ? t : { ...t, times: 2, gap: 400 };
+      },
+    }),
+    { id: "tut-siege-done", label: "兩門攻城砲練好", gesture: () => null, check: () => atPhase("9c"), ticks: 4000, secs: 120, needed: true },
+    ifFramed("tut-army-9", "全軍（選的裡沒有攻城砲時，教學先框它）", "全軍", ".army-btn", notArmy),
+    seeIt("tut-see-city", "對手主城"),
+    tap(
+      "tut-city",
+      "點對手主城：打下來，教學完成",
+      "對手主城",
+      "#stage",
+      () => {
+        const card = document.querySelector(".tut-card");
+        if (tut()?.finished === true && /教學完成！/.test(card?.textContent ?? "") && button(/^開始第一局$/, card ?? document) !== null) return "";
+        const city = g()
+          .buildings()
+          .find((b) => b.type === MAIN_CITY && b.owner !== g().me());
+        return `${phaseNote()}，對手主城生命 ${city?.hp ?? "-"}`;
+      },
+      30000,
+      400,
+    ),
+    {
+      id: "tut-first",
+      label: "開始第一局：教學結束，開新的一局",
+      prepare: () => {
+        s.old = window.__proto?.game;
+        return undefined;
+      },
+      gesture: () => tapOn(button(/^開始第一局$/, document.querySelector(".tut-card") ?? document), "開始第一局"),
+      check: () => (tut() === null && window.__proto?.ready === true && window.__proto.game !== undefined && window.__proto.game !== s.old && hook().header().tick > 0 ? "" : `${phaseNote()}，${window.__proto?.game === s.old ? "同一局" : "新的一局還沒好"}`),
+      ticks: null,
+      secs: 90,
+    },
+  ];
+}
+
+const PART_STEPS: Record<number, () => Step[]> = { 1: part1, 2: part2, 3: part3, 4: part4, 5: part5, 6: part6, 7: part7 };
 
 /** The run, once the page is the walk page (?test=1&walk=k, main.ts). */
 export async function runWalk(): Promise<void> {
   const q = new URLSearchParams(location.search);
   // The e2e scenario (plenty of everything, a squad), the opponent standing still, 60 ticks a second: once, as the page loads.
-  if (q.get("scenario") !== "e2e" || q.get("ai") !== "0" || q.get("tps") === null) {
-    q.set("scenario", "e2e");
-    q.set("ai", "0");
-    // Part 6 at 100 (as main-flow.spec.ts): its siege engines walk the map across, 90 cells at 1.8 a second at 60.
-    if (q.get("tps") === null) q.set("tps", q.get("walk") === "6" ? "100" : "60");
+  // Part 6 at 100 (as main-flow.spec.ts): its siege engines walk the map across, 90 cells at 1.8 a second at 60. Part 7, the
+  // tutorial, on its own map with the computer as a player has it (no ai=0), at 100 (as tutorial.spec.ts).
+  const tutorial = q.get("walk") === "7";
+  if ((!tutorial && (q.get("scenario") !== "e2e" || q.get("ai") !== "0")) || q.get("tps") === null) {
+    if (!tutorial) {
+      q.set("scenario", "e2e");
+      q.set("ai", "0");
+    }
+    if (q.get("tps") === null) q.set("tps", q.get("walk") === "6" || tutorial ? "100" : "60");
     location.replace(`${location.pathname}?${q.toString()}${location.hash}`);
     return;
   }
