@@ -43,6 +43,8 @@ test.describe("手機（app 尺寸）", () => {
   test.use({ viewport: { width: 932, height: 430 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
 
   test("放哨所：預覽下寫「自動」和原因；旋轉在打勾左邊、一樣大；按一次轉 45°、寫「轉過」；轉一圈回到自動；打勾帶著朝向蓋下去", async ({ page }, info) => {
+    // 32 s alone on this machine, past half the default 60 (the 60% rule, ceo): 120.
+    test.setTimeout(120_000);
     const check = watchErrors(page);
     await start(page);
     const spot = await placeOutpost(page);
@@ -92,6 +94,8 @@ test.describe("手機（app 尺寸）", () => {
   });
 
   test("蓋好以前也能轉：選自己的哨所，面板那一排最後是「轉向」；按了轉 45°（face），訊息條「已轉向」打勾", async ({ page }, info) => {
+    // 32 s alone on this machine, past half the default 60 (the 60% rule, ceo): 120.
+    test.setTimeout(120_000);
     const check = watchErrors(page);
     await start(page);
     const spot = await placeOutpost(page);
