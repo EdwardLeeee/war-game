@@ -283,8 +283,15 @@ const dialogTitle = () => document.querySelector(".dialog:not([hidden])")?.getAt
  */
 function context(): string {
   const sel = hook().selection();
+  // Scrolled or not, from what scrolls (the panel's `scrolled` class follows it a scroll event late): mobile's run
+  // 47555180363, 召回 judged moved 3 px, ⌄'s smooth scroll's first step read before its scroll event marked the panel
+  // scrolled, the 43 after it on another screen (ceo 2026-12-06). A scroll that goes on from a scrolled panel, or a panel
+  // built again at another scroll, is judged as before.
+  const frame = document.querySelector(".sel-info");
+  const own = frame?.className.toString().split(" ").filter((c) => c !== "scrolled").join(" ") ?? "";
+  const scrolled = (frame?.querySelector(".sel-body")?.scrollTop ?? 0) > 0;
   // The mode too: another mode is another prompt over the battlefield (its words, so its 取消, elsewhere).
-  return JSON.stringify([sel.building, sel.units.length > 0, dialogTitle(), document.querySelector(".sel-info")?.className ?? "", document.querySelector("section.lab:not([hidden])") !== null, hook().mode()]);
+  return JSON.stringify([sel.building, sel.units.length > 0, dialogTitle(), own, scrolled, document.querySelector("section.lab:not([hidden])") !== null, hook().mode()]);
 }
 
 /** What is measured: every button, the panels and the legion's texts (only buttons judged). */
