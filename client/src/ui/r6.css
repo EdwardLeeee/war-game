@@ -1463,6 +1463,27 @@
   font-size: 24px;
 }
 
+/* 旋轉 (R27 3.2): the ↻ 20 × 20 over 「旋轉」 12 px bold, 1 px apart; the secondary button's brown (.sec). */
+:root[data-ui="r6"] .place-confirm .place-rotate.b {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+:root[data-ui="r6"] .place-confirm .place-rotate.b svg {
+  width: 20px;
+  height: 20px;
+}
+
+:root[data-ui="r6"] .place-confirm .place-rotate.b[hidden] {
+  display: none;
+}
+
 /* 進駐's tags and arrows (R14-08): dark wood, a gold rim, the first line in gold. */
 :root[data-ui="r6"] .enter-tag,
 :root[data-ui="r6"] .enter-chip,

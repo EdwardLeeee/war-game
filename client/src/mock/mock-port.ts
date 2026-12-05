@@ -156,7 +156,8 @@ export const MOCK_RULES_R7: Rules = {
 /** `?r7=1&outpost=1`: round 7's and the outpost's switches on (D-080), with the simulation's values. */
 export const MOCK_RULES_OUTPOST: Rules = {
   ...MOCK_RULES_R7,
-  features: { plunderOnce: true, towers: true, garrison: true, cavalry: true, outpost: true, cavalryFlank: true },
+  // R27 (D-166, D-167): outposts face a way, as the simulation's (features.outpostFacing; BuildingField.facing, build's dir, face).
+  features: { plunderOnce: true, towers: true, garrison: true, cavalry: true, outpost: true, cavalryFlank: true, outpostFacing: true },
   // D-080's: six standing guard beside it (the simulation's own are nine hiding in it once
   // features.outpostHide is on, D-119: ?hide=1), so this world stays as its tests know it.
   outpost: { ...(rules().outpost ?? { reach: 8, chase: 12 }), slots: 6 },
@@ -231,7 +232,7 @@ function mockRulesMarketOutpost(): Rules {
   return {
     ...m,
     buildings,
-    features: { ...(m.features as Features), outpost: true, outpostHide: true },
+    features: { ...(m.features as Features), outpost: true, outpostHide: true, outpostFacing: true },
     outpost: MOCK_RULES_OUTPOST_HIDE.outpost,
     towerReach: MOCK_RULES_OUTPOST_HIDE.towerReach,
   };
@@ -286,6 +287,8 @@ interface MBuilding {
   id: number;
   owner: number;
   type: BuildingType;
+  /** An outpost's way (R27): 0-7, 0 east, clockwise on the screen; 0 for every other. */
+  facing?: number;
   cx: number;
   cy: number;
   hp: number;
@@ -704,6 +707,17 @@ export class MockPort implements SimPort {
     const b = this.building(ME, type, cx, cy);
     b.flags = BuildingFlag.AutoTrain;
     return b.id;
+  }
+
+  /** Tests (R27-04: as many on each outpost's wall): a unit of ours of this type at (cx, cy); its id. */
+  addUnit(type: UnitType, cx: number, cy: number): number {
+    const info = this.rules.units[type] ?? MOCK_RULES.units[type];
+    const u: MUnit = {
+      id: this.nextId++, owner: ME, type, x: centre(cx), y: centre(cy), hp: info.hp, shield: info.shield,
+      facing: 0, stance: Stance.Aggressive, flags: 0, target: null, order: Order.None, cast: 0, inside: -1, hidden: false,
+    };
+    this.units.push(u);
+    return u.id;
   }
 
   /** Tests (D-138 A): a town's state and owner from now (a town lost, or taken). */
@@ -1296,6 +1310,7 @@ export class MockPort implements SimPort {
       const occupied = soldiers > 0 || b.occupied ? BuildingFlag.Occupied : 0;
       // D-080: spearmen posted at our outpost, those on their way included; Hold on every outpost in view.
       buildings[o + B.posted] = b.owner === ME && b.type === BuildingType.Outpost ? this.units.filter((u) => u.post === b.id && u.hp > 0).length : 0;
+      buildings[o + B.facing] = b.facing ?? 0;
       const hold = b.type === BuildingType.Outpost && b.hold === true ? BuildingFlag.Hold : 0;
       buildings[o + B.flags] = b.owner !== ME && !this.visible(b.cx, b.cy) ? BuildingFlag.Remembered : b.owner === ME ? b.flags | full | occupied | hold : occupied | hold;
     });
@@ -1613,8 +1628,21 @@ export class MockPort implements SimPort {
           reject(Reject.NoFarmer);
           break;
         }
-        this.building(ME, cmd.type, cmd.x, cmd.y).progress = 0;
+        const site = this.building(ME, cmd.type, cmd.x, cmd.y);
+        site.progress = 0;
+        // R27: an outpost the way it was placed (no dir: the fake world's ground has no narrows; east).
+        if (cmd.type === BuildingType.Outpost && this.rules.features?.outpostFacing === true) site.facing = Number.isInteger(cmd.dir) && (cmd.dir ?? -1) >= 0 && (cmd.dir ?? 8) < 8 ? cmd.dir : 0;
         goTo(builders, cmd.x + info.size, cmd.y + info.size, Order.Build);
+        break;
+      }
+      case "face": {
+        // R27 (sim/PROTOCOL.md): our outpost, going up or standing, to `dir`, free and at once.
+        const b = this.buildings.find((v) => v.id === cmd.building);
+        if (this.rules.features?.outpostFacing !== true) reject(Reject.NotAvailable);
+        else if (b === undefined || b.type !== BuildingType.Outpost || b.hp <= 0) reject(Reject.InvalidTarget);
+        else if (b.owner !== ME) reject(Reject.NotOwner);
+        else if (!Number.isInteger(cmd.dir) || cmd.dir < 0 || cmd.dir > 7) reject(Reject.InvalidTarget);
+        else b.facing = cmd.dir;
         break;
       }
       case "rally": {

@@ -121,6 +121,10 @@ export class Overlays {
   private readonly promptButtons: HTMLElement;
   private readonly place: HTMLElement;
   private readonly placeOk: HTMLButtonElement;
+  /** 旋轉 (R27 3.2): left of ✓ while an outpost that turns is placed; R with a mouse. */
+  private readonly placeRotate: HTMLButtonElement;
+  /** Under the preview (R27 3.3): 自動 and why, or 轉過. */
+  private readonly placeFacing: HTMLElement;
   private readonly placeCancel: HTMLButtonElement;
   private readonly toastBox: HTMLElement;
   private readonly toastText: HTMLElement;
@@ -144,6 +148,14 @@ export class Overlays {
     this.promptWarn.hidden = true;
     this.promptButtons = el("span", "prompt-buttons", this.prompt);
     this.place = el("div", "place-confirm", root);
+    this.placeRotate = el("button", formal ? "place-rotate b sec" : "place-rotate", this.place);
+    this.placeRotate.type = "button";
+    this.placeRotate.setAttribute("aria-label", "旋轉");
+    this.placeRotate.append(icon("rotate"));
+    el("span", "place-rotate-label", this.placeRotate).textContent = "旋轉";
+    this.placeRotate.dataset.hotkey = "R";
+    this.placeRotate.dataset.hotkeyFixed = "";
+    this.placeRotate.hidden = true;
     this.placeOk = el("button", formal ? "place-ok b" : "place-ok", this.place);
     this.placeOk.type = "button";
     this.placeOk.textContent = "✓";
@@ -152,6 +164,8 @@ export class Overlays {
     this.placeCancel.type = "button";
     this.placeCancel.textContent = "✗";
     this.placeCancel.setAttribute("aria-label", "取消放建築");
+    this.placeFacing = el("div", "place-facing", root);
+    this.placeFacing.setAttribute("aria-hidden", "true");
     this.toastBox = el("div", "toast", root);
     this.toastBox.setAttribute("role", "status");
     // An order taken (R6-31): a green check before the words (style.css shows it on .toast-ok only).
@@ -159,7 +173,7 @@ export class Overlays {
     check.setAttribute("aria-hidden", "true");
     check.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
     this.toastText = el("span", "toast-text", this.toastBox);
-    for (const e of [this.cue, this.marquee, this.wheelBackdrop, this.wheel, this.prompt, this.place, this.toastBox]) e.hidden = true;
+    for (const e of [this.cue, this.marquee, this.wheelBackdrop, this.wheel, this.prompt, this.place, this.placeFacing, this.toastBox]) e.hidden = true;
   }
 
   showCue(x: number, y: number, on: boolean): void {
@@ -277,6 +291,7 @@ export class Overlays {
     onOk: () => void,
     onCancel: () => void,
     avoid: DOMRect[] = [],
+    onRotate: (() => void) | null = null,
   ): void {
     const W = this.root.clientWidth;
     const H = this.root.clientHeight;
@@ -284,7 +299,8 @@ export class Overlays {
     const z = uiZoom();
     rect = { x: rect.x / z, y: rect.y / z, w: rect.w / z, h: rect.h / z };
     avoid = avoid.map((a) => new DOMRect(a.left / z, a.top / z, a.width / z, a.height / z));
-    const bw = 112;
+    // 旋轉 left of ✓ (R27 3.2): one more 52 + 8 (✓ and ✗ one place right, the box's left edge where it was).
+    const bw = onRotate === null ? 112 : 172;
     const bh = 52;
     // Inside the safe area too (the iPhone's notch and home bar; ui 2026-11-15: ✓ and ✗ reached 10 under it).
     const safe = this.safeInsets();
@@ -305,11 +321,37 @@ export class Overlays {
     this.placeOk.disabled = !okEnabled;
     this.placeOk.onclick = onOk;
     this.placeCancel.onclick = onCancel;
+    this.placeRotate.hidden = onRotate === null;
+    this.placeRotate.onclick = onRotate;
+    this.place.classList.toggle("turns", onRotate !== null);
     this.place.hidden = false;
   }
 
   hidePlace(): void {
     this.place.hidden = true;
+  }
+
+  /**
+   * The outpost's way under its preview (R27 3.3): 自動 and why, or 轉過; its top 4 px over the footprint's lowest corner
+   * (`x`, `y`: screen points, the battlefield's), centred on it; null: none.
+   */
+  showFacing(at: { x: number; y: number } | null, auto: boolean, why: string): void {
+    if (at === null) {
+      this.placeFacing.hidden = true;
+      return;
+    }
+    const z = uiZoom();
+    this.placeFacing.style.left = `${at.x / z}px`;
+    this.placeFacing.style.top = `${at.y / z - 4}px`;
+    this.placeFacing.classList.toggle("turned", !auto);
+    const key = `${auto ? "1" : "0"}${why}`;
+    if (this.placeFacing.dataset.key !== key) {
+      this.placeFacing.dataset.key = key;
+      this.placeFacing.replaceChildren();
+      el("b", "", this.placeFacing).textContent = auto ? "自動" : "轉過";
+      el("span", "why", this.placeFacing).textContent = why;
+    }
+    this.placeFacing.hidden = false;
   }
 
   /** The screen's safe-area insets in px (style.css --safe-*: env() on the phone), read from a box padded by them. */

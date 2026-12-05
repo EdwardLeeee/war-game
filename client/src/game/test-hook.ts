@@ -44,7 +44,8 @@ export interface GameHook {
   /** Select these own units (test set-up; the gestures that select are tested elsewhere). */
   select(units: number[]): void;
   startPlacement(type: number): void;
-  placement(): { cellX: number; cellY: number; valid: boolean; phase: string; militia: number | null } | null;
+  /** `facing`: an outpost's (R27): its way, 自動 or not, the spot's own and why. */
+  placement(): { cellX: number; cellY: number; valid: boolean; phase: string; militia: number | null; facing: { dir: number; auto: boolean; ground: number; reason: string } | null } | null;
   labPhase(): string;
   log(line: string): void;
   /** Latest snapshot header values. */
@@ -55,7 +56,7 @@ export interface GameHook {
   pause(): void;
   /** Buildings in the latest snapshot: top-left cell and footprint size. */
   /** `soldiers`: hiding inside (round 7; ours only). */
-  buildings(): { id: number; owner: number; type: number; cx: number; cy: number; size: number; progress: number; flags: number; soldiers: number; posted: number }[];
+  buildings(): { id: number; owner: number; type: number; cx: number; cy: number; size: number; progress: number; flags: number; soldiers: number; posted: number; facing: number }[];
   /** The init message the game started with (難度, time limit, who the computer plays). */
   init(): Record<string, unknown> | null;
   /** Resource nodes the player knows about, with cells. */
@@ -116,6 +117,8 @@ export interface GameHook {
   damage(id: number, hp: number): void;
   /** Fake world only: a finished building of ours of this type at (cx, cy), 自動訓練 on (D-138 B: a range); its id. */
   addBuilding(type: number, cx: number, cy: number): number;
+  /** Fake world only: a unit of ours of this type (UnitType) at (cx, cy) (R27-04: as many on each outpost's wall); its id. */
+  addUnit(type: number, cx: number, cy: number): number;
   /** Fake world only: a town's state (TownState) and owner from now (D-138 A: a town lost on the way). */
   setTown(id: number, state: number, owner: number): void;
   /** Fake world only: the game over, `winner` winning for `reason` (GameOverReason; the result screen); `timeline`: 局後統計's (a test's fixture). */
@@ -288,7 +291,7 @@ export function gameHook(game: Game): GameHook {
     select: (units) => game.apply([{ kind: "select", units: [...units].sort((a, b) => a - b) }]),
     startPlacement: (type) => game.startPlacement(type as BuildingType),
     placement: () =>
-      game.placement === null ? null : { cellX: game.placement.cellX, cellY: game.placement.cellY, valid: game.placement.valid, phase: game.placement.phase, militia: game.placement.militia },
+      game.placement === null ? null : { cellX: game.placement.cellX, cellY: game.placement.cellY, valid: game.placement.valid, phase: game.placement.phase, militia: game.placement.militia, facing: game.placement.facing === null ? null : { ...game.placement.facing } },
     labPhase: () => game.lab.lab.phase,
     log: (line) => game.lab.log.add(line),
     header: () => {
@@ -300,7 +303,7 @@ export function gameHook(game: Game): GameHook {
       if (b === undefined || game.view === null) return [];
       const out = [];
       for (let o = 0; o < b.length; o += BUILDING_STRIDE) {
-        out.push({ id: b[o + B.id], owner: b[o + B.owner], type: b[o + B.type], cx: b[o + B.cellX], cy: b[o + B.cellY], size: game.view.rules.buildings[b[o + B.type]]?.size ?? 1, progress: b[o + B.progress], flags: b[o + B.flags], soldiers: b[o + B.soldiers], posted: b[o + B.posted] });
+        out.push({ id: b[o + B.id], owner: b[o + B.owner], type: b[o + B.type], cx: b[o + B.cellX], cy: b[o + B.cellY], size: game.view.rules.buildings[b[o + B.type]]?.size ?? 1, progress: b[o + B.progress], flags: b[o + B.flags], soldiers: b[o + B.soldiers], posted: b[o + B.posted], facing: b[o + B.facing] });
       }
       return out;
     },
@@ -380,6 +383,7 @@ export function gameHook(game: Game): GameHook {
       if (game.portForTest instanceof MockPort) game.portForTest.damage(id, hp);
     },
     addBuilding: (type, cx, cy) => (game.portForTest instanceof MockPort ? game.portForTest.addBuilding(type as Parameters<MockPort["addBuilding"]>[0], cx, cy) : -1),
+    addUnit: (type, cx, cy) => (game.portForTest instanceof MockPort ? game.portForTest.addUnit(type as Parameters<MockPort["addUnit"]>[0], cx, cy) : -1),
     setTown: (id, state, owner) => {
       if (game.portForTest instanceof MockPort) game.portForTest.setTown(id, state as Parameters<MockPort["setTown"]>[1], owner);
     },

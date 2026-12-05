@@ -2020,7 +2020,10 @@ export class WorldRenderer {
       label.visible = true;
     }
     for (let i = labels; i < this.siteLabels.length; i++) this.siteLabels[i].visible = false;
-    this.artStructures?.planned(this.paused ? sites : [], 0.5);
+    // 哨所 being placed (R27 3.1): the building see-through on its green 3 × 3, the way it faces now.
+    const turning = placement?.facing ?? null;
+    const preview = placement !== null && turning !== null ? [{ type: placement.info.type, x: placement.cellX, y: placement.cellY, facing: turning.dir }] : [];
+    this.artStructures?.planned([...(this.paused ? sites : []), ...preview], 0.5);
     // Put away with ✗: smaller and fainter over DROP_MS; reduced motion, only fainter.
     const d = this.dropped;
     if (d !== null) {
@@ -2036,7 +2039,10 @@ export class WorldRenderer {
     if (placement === null) return;
     const r = placement.rect();
     const color = placement.valid ? PLACE_OK : PLACE_BAD;
-    this.placeGhost.rect(r.x, r.y, r.w, r.h).fill({ color, alpha: 0.4 }).stroke({ width: 3, color });
+    // 哨所 (R27 3.1, ui's R27-02 boards): the see-through building stands on its green 3 × 3, so the green goes on the
+    // ground under it; red stays over everything (INV-115: a red preview on a building is seen).
+    const under = turning !== null && placement.valid;
+    (under ? this.ghost : this.placeGhost).rect(r.x, r.y, r.w, r.h).fill({ color, alpha: 0.4 }).stroke({ width: 3, color });
   }
 
   private bar(back: Sprite, front: Sprite, cx: number, y: number, w: number, frac: number, tint: number): void {

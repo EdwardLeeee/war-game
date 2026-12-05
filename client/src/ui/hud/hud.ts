@@ -311,6 +311,7 @@ export class Hud {
       townOut: (town: number, group: number | null | "all") => game.townOut(town, group),
       outpostGroups: (building: number) => game.outpostGroups(building),
       outpostOut: (building: number, group: number) => game.outpostOut(building, group),
+      turnOutpost: (building: number) => game.turnOutpost(building),
       buildingSeats: (building: number) => game.buildingSeats(building),
       buildingRecall: (building: number, group: number | null) => game.buildingRecall(building, group),
       buildingLeaveAll: (building: number) => game.buildingLeaveAll(building),
@@ -1041,8 +1042,12 @@ export class Hud {
   hotkey(k: HotKey): boolean {
     const blocked = () => this.game.tutor?.blocked();
     switch (k.kind) {
-      case "slot":
+      case "slot": {
+        // 哨所轉向 (R27 3.2, section 4): R is 旋轉 while one is placed, 轉向 on its panel (their own key, before the cells').
+        const fixed = [...document.querySelectorAll<HTMLElement>(`[data-hotkey="${k.key}"][data-hotkey-fixed]`)].find((b) => reachable(b));
+        if (fixed !== undefined) return pressByKey(fixed, fixed, blocked);
         return this.cmds.pressKey(k.key, blocked);
+      }
       case "group":
         return k.save ? this.saveGroupByKey(k.n) : this.groupByKey(k.n, blocked);
       case "army":

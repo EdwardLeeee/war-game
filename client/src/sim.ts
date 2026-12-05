@@ -14,3 +14,6 @@ export { MULTIPLIERS, UNITS } from "../../sim/src/core/rules.ts";
 export { KEEP, MARKET, SIEGE } from "../../sim/src/core/rules.ts";
 /** Directions as the simulation counts them (0-15, 0 east, 4 south): `formation`'s `face` (D-095). */
 export { dir16 } from "../../sim/src/core/fixed.ts";
+/** 哨所轉向 (R27, D-166): the ground's own way for an outpost, the same pure function as the simulation's (core #589). */
+export { type FacingReason, type FacingWhy, facingOn } from "../../sim/src/core/facing.ts";
+export { IDENTITY, spawnCentre } from "../../sim/src/frame.ts";
