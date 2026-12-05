@@ -2039,7 +2039,10 @@ export class WorldRenderer {
     if (placement === null) return;
     const r = placement.rect();
     const color = placement.valid ? PLACE_OK : PLACE_BAD;
-    this.placeGhost.rect(r.x, r.y, r.w, r.h).fill({ color, alpha: 0.4 }).stroke({ width: 3, color });
+    // 哨所 (R27 3.1, ui's R27-02 boards): the see-through building stands on its green 3 × 3, so the green goes on the
+    // ground under it; red stays over everything (INV-115: a red preview on a building is seen).
+    const under = turning !== null && placement.valid;
+    (under ? this.ghost : this.placeGhost).rect(r.x, r.y, r.w, r.h).fill({ color, alpha: 0.4 }).stroke({ width: 3, color });
   }
 
   private bar(back: Sprite, front: Sprite, cx: number, y: number, w: number, frac: number, tint: number): void {
