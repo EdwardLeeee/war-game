@@ -963,9 +963,9 @@ final class SmokeUITests: XCTestCase {
     /// 16: TestFlight 0.1.0 (4) kept its games with sim build 40b95e9b4837, mobile-diag.js's
     /// OLD_BUILD): opened again, 繼續上一局 is there but grey with 「網站已經更新，這一局不能繼續」,
     /// a tap on it does nothing (the app neither leaves nor hangs), and 開始 starts a new game. At
-    /// the end the kept game is cleared, so no test after meets it. XCTest runs a class's tests by
-    /// name, so this comes after testFreshInstallPlaySaveContinue, on the game it kept; with none
-    /// kept, a game is played past its 30 s save first.
+    /// the end the kept game is cleared, so no test after meets it. smoke.sh runs it on its own after
+    /// the simulator's restart that follows testFreshInstallPlaySaveContinue, on the game that test
+    /// kept (2026-12-05); with none kept, a game is played past its 30 s save first.
     func testOldBuildSave() throws {
         t0 = Date()
         let old = "40b95e9b4837"
