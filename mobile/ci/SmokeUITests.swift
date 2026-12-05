@@ -85,9 +85,8 @@ final class SmokeUITests: XCTestCase {
         super.record(issue)
     }
 
-    /// app.terminate() that one "Failed to terminate" does not end (main's run 47510986079, 2026-12-05:
-    /// testOldBuildSave on a 7 GB runner): the app's state read, and terminate again 3 s later, three
-    /// tries in all; the last one's failure is XCTest's as ever.
+    /// app.terminate() that one "Failed to terminate" does not end: the app's state read, and
+    /// terminate again 3 s later, three tries in all; the last one's failure is XCTest's as ever.
     private func terminate() {
         for attempt in 1 ... 3 {
             terminating = attempt < 3
@@ -97,6 +96,15 @@ final class SmokeUITests: XCTestCase {
             log("terminate \(attempt): the app still running (state \(app.state.rawValue)); again in 3 s")
             sleep(3)
         }
+    }
+
+    /// app.launch(), the app still running first closed by terminate(). launch() closes it itself,
+    /// with no second try: "Failed to terminate" came from testOldBuildSave's first launch, the app
+    /// testFreshInstallPlaySaveContinue left open (2026-12-05, main's run 47510986079 and run
+    /// 47524166720; #624 had put the tries on terminate() alone).
+    private func launch() {
+        if app.state != .notRunning { terminate() }
+        app.launch()
     }
 
     /// waitForExistence that a timed-out UI query does not end early: asked again 3 s later, until
@@ -230,7 +238,7 @@ final class SmokeUITests: XCTestCase {
 
     func testViewFacts() throws {
         t0 = Date()
-        app.launch()
+        launch()
         try readView(app, ProcessInfo.processInfo.environment["VIEW_LABEL"] ?? "app")
     }
 
@@ -351,7 +359,7 @@ final class SmokeUITests: XCTestCase {
         let which = env["STABLE_LINK"] ?? "mobile-stable-buttons"
         // The part smoke.sh asked for (mobile-stable-buttons-k), none: the whole page.
         let part = Int(env["STABLE_PART"] ?? "")
-        app.launch()
+        launch()
         let link = app.links[which].firstMatch
         if !waitLong(link, timeout: 180) { throw stop("no \(which) link on the start screen") }
         link.tap()
@@ -714,7 +722,7 @@ final class SmokeUITests: XCTestCase {
     func testBackgroundTrips() throws {
         t0 = Date()
         log("quiescence skipped: \(Quiescence.skip())")
-        app.launch()
+        launch()
         log("launched")
         let start = app.buttons["開始"].firstMatch
         if !waitLong(start, timeout: 180) { throw stop("開始 never appeared") }
@@ -761,7 +769,7 @@ final class SmokeUITests: XCTestCase {
             if left > 0 { usleep(useconds_t(left * 1000)) }
             log("KILL \(k + 1) terminate at +\(epochMs() - press) ms")
             terminate()
-            app.launch()
+            launch()
             let goOn = first(.button, "label BEGINSWITH %@", "繼續上一局")
             if !waitLong(goOn, timeout: 180) {
                 findings.append("kill \(k + 1): no 繼續上一局")
@@ -785,7 +793,7 @@ final class SmokeUITests: XCTestCase {
         // 美術 back to its default, checked (ceo 2026-12-01): a key left "off" would give the next
         // test or the next launch on this simulator a game without art. On the start screen again.
         terminate()
-        app.launch()
+        launch()
         if !first(.button, "label BEGINSWITH %@", "繼續上一局").waitForExistence(timeout: 180) { log("no 繼續上一局 on the start screen after the last kill") }
         let artNow = setArt("mobile-art-default", want: "null")
         log("美術 back to its default: art \(artNow)")
@@ -804,7 +812,7 @@ final class SmokeUITests: XCTestCase {
         t0 = Date()
 
         // 1. A fresh install opens on the start screen, with nothing to go on with.
-        app.launch()
+        launch()
         log("launched")
         let start = app.buttons["開始"].firstMatch
         if !waitLong(start, timeout: 180) { throw stop("開始 never appeared") }
@@ -883,7 +891,7 @@ final class SmokeUITests: XCTestCase {
         log("terminated")
 
         // 5. Opened again: 「繼續上一局（第 N 分）」 with N ≥ 2.
-        app.launch()
+        launch()
         log("launched again")
         let goOn = first(.button, "label BEGINSWITH %@", "繼續上一局")
         if !waitLong(goOn, timeout: 180) { throw stop("no 繼續上一局 after opening again") }
@@ -955,13 +963,13 @@ final class SmokeUITests: XCTestCase {
     /// 16: TestFlight 0.1.0 (4) kept its games with sim build 40b95e9b4837, mobile-diag.js's
     /// OLD_BUILD): opened again, 繼續上一局 is there but grey with 「網站已經更新，這一局不能繼續」,
     /// a tap on it does nothing (the app neither leaves nor hangs), and 開始 starts a new game. At
-    /// the end the kept game is cleared, so no test after meets it. XCTest runs a class's tests by
-    /// name, so this comes after testFreshInstallPlaySaveContinue, on the game it kept; with none
-    /// kept, a game is played past its 30 s save first.
+    /// the end the kept game is cleared, so no test after meets it. smoke.sh runs it on its own after
+    /// the simulator's restart that follows testFreshInstallPlaySaveContinue, on the game that test
+    /// kept (2026-12-05); with none kept, a game is played past its 30 s save first.
     func testOldBuildSave() throws {
         t0 = Date()
         let old = "40b95e9b4837"
-        app.launch()
+        launch()
         log("launched")
         let start = app.buttons["開始"].firstMatch
         if !start.waitForExistence(timeout: 180) { throw stop("開始 never appeared") }
@@ -972,7 +980,7 @@ final class SmokeUITests: XCTestCase {
             let played = waitForGameTime(40, timeout: 300)
             if played < 40 { throw stop("the game time never passed 0:40 (last seen \(played) s)") }
             terminate()
-            app.launch()
+            launch()
             if !start.waitForExistence(timeout: 180) { throw stop("開始 never appeared after the game") }
             kept = waitKeptSome(within: 10)
         }
@@ -986,7 +994,7 @@ final class SmokeUITests: XCTestCase {
         if waitKept(old, within: 10) != old { throw stop("the kept game's build was not made \(old)") }
         log("kept game's build made \(old)")
         terminate()
-        app.launch()
+        launch()
         log("opened again")
 
         let resume = first(.button, "label BEGINSWITH %@", "繼續上一局")
@@ -1016,7 +1024,7 @@ final class SmokeUITests: XCTestCase {
 
         // The kept game cleared, for the tests after.
         terminate()
-        app.launch()
+        launch()
         if !start.waitForExistence(timeout: 180) { throw stop("開始 never appeared to clear the kept game") }
         let clear = app.links["mobile-save-clear"].firstMatch
         if !clear.waitForExistence(timeout: 30) { throw stop("no mobile-save-clear link on the start screen") }

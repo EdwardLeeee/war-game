@@ -4,7 +4,7 @@
 #   mobile/ci/smoke.sh <out dir>
 # Expects the smoke copy synced into the project (scripts/web.ts --smoke, cap sync ios) and the
 # AppSmoke scheme (ci/add-ui-tests.rb). Writes into <out dir>: xcodebuild.log, smoke.txt (the
-# SMOKE lines), screenshots/ (each step's), device.txt; stable-*.txt (按鈕不動) and facts*.txt (the
+# SMOKE lines), screenshots/ (each step's), device.txt; old-save.txt, stable-*.txt (按鈕不動) and facts*.txt (the
 # web view's screen); and all of it to the run's Summary.
 set -uo pipefail
 
@@ -73,7 +73,8 @@ xcodebuild test -project "${project}" -scheme AppSmoke -configuration Debug \
     -clonedSourcePackagesDirPath "${RUNNER_TEMP:-/tmp}/spm" \
     -parallel-testing-enabled NO -skip-testing:AppUITests/SmokeUITests/testViewFacts \
     -skip-testing:AppUITests/SmokeUITests/testViewFactsSafari -skip-testing:AppUITests/SmokeUITests/testStableButtons \
-    -skip-testing:AppUITests/SmokeUITests/testBackgroundTrips >"${out}/xcodebuild.log" 2>&1
+    -skip-testing:AppUITests/SmokeUITests/testBackgroundTrips -skip-testing:AppUITests/SmokeUITests/testOldBuildSave \
+    >"${out}/xcodebuild.log" 2>&1
 status=$?
 echo "xcodebuild test: exit ${status} after $((SECONDS - start)) s (build and test)"
 grep -E '^SMOKE |error:|Test Case .*(passed|failed)|XCTAssert|\*\* TEST' "${out}/xcodebuild.log" | tail -n 80
@@ -273,7 +274,27 @@ relieve() { # relieve <what comes next>: restart_sim when 1 GB or more is in swa
         note_mem "memory before $1: $(mem); no restart (under 1 GB in swap)"
     fi
 }
-restart_sim "按鈕不動"
+restart_sim "the old save and 按鈕不動"
+
+# The old build's save (testOldBuildSave, the release list's item 16) on its own, after the restart
+# (2026-12-05): in the main test's run it came right after testFreshInstallPlaySaveContinue, and its
+# first launch, closing the app that test left open, failed ("Failed to terminate"; then "Timed out
+# while launching" at 4.3 GB in swap: runs 47510986079, 47524166720, 47531037842). The restart keeps
+# the app's data, so the game the main test kept is still there for it.
+code=0
+if [ "${short}" = 0 ]; then
+    run old-save testOldBuildSave || code=$?
+    echo "SMOKE old-save: exit ${code}" | tee -a "${out}/old-save.txt"
+    warn "${out}/old-save.txt"
+else
+    echo "SMOKE old-save: not run (the runner short of memory)" | tee -a "${out}/old-save.txt"
+fi
+if [ "${code}" -ne 0 ]; then
+    echo "::error::the old build's save (old-save): xcodebuild exit ${code}"
+    grep -E 'FINDING|error:|XCTAssert' "${out}/old-save.log" | tail -n 30
+    status=1
+fi
+xcrun simctl terminate "${udid}" com.edwardleeee.wargame >/dev/null 2>&1 || true
 
 # One run of testStableButtons beside its watchdog: stable_run <label> <link> <required> [part]
 # [line: stable-buttons, or walk for client's 走一遍 page]; returns xcodebuild's exit; its SMOKE
