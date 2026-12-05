@@ -310,9 +310,12 @@ test("被圍住的樹（ceo 2026-12-05，走一遍在 app 上點到的 642）：
   await page.getByRole("button", { name: "繼續", exact: true }).tap();
   // The simulation takes it: they go there, sent by hand.
   await expect.poll(async () => (await farmers(page)).filter((f) => sent.u.includes(f.id)).every((f) => f.order === 4 && f.target === sent.node && f.handPicked), { timeout: 15_000 }).toBe(true);
-  // Selected villagers, the same tree tapped: the same.
+  // A villager selected, the same tree tapped: the same. (Selected by the hook: those sent by ½ walk off the screen,
+  // so a double tap would not take every villager; run 47512224681.)
   await pause(page);
-  const ids = await selectFarmers(page);
+  const ids = [(await farmers(page))[0].id];
+  await page.evaluate((u) => window.__proto?.game?.select(u), ids);
+  await expect.poll(() => selection(page)).toEqual({ units: ids, building: null });
   await page.evaluate(([x, y]) => window.__proto?.game?.centerOn(x + 0.5, y + 2), [t.cx, t.cy] as const);
   await tap(page, await toScreen(page, { x: t.cx, y: t.cy }));
   await expect.poll(async () => ((await lastSent(page)) as { u?: number[] } | undefined)?.u).toEqual(ids);
