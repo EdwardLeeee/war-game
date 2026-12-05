@@ -87,8 +87,8 @@ declare global {
   }
 }
 
-/** The parts this page has (the first PR: 1–3; ceo 2026-12-02). */
-const PARTS = 3;
+/** The parts this page has (the first PR: 1–3, the second 4–6; ceo 2026-12-02). */
+const PARTS = 6;
 /** A gesture not come in this long: the machine's (taps took 81–88 s on mobile's starved 7 GB runners). */
 const DELIVER_MS = 150_000;
 /** The line rewritten at least this often while waiting (mobile stops a part after 60 s of no change). */
@@ -105,6 +105,10 @@ const TREE = 0;
 /** Resource.Wood (sim/src/protocol.ts). */
 const WOOD = 1;
 const GATHER = 4;
+const GARRISON = 9;
+const GATE = 13;
+/** Action.Garrisoned: inside, not drawn. */
+const HIDDEN = 7;
 /** The e2e scenario's squad, ten cells south of the small town (sim/src/core/scenarios.ts E2E). */
 const SQUAD = { x: 26, y: 40 };
 
@@ -498,19 +502,48 @@ async function deliver(id: string, g: Gesture): Promise<{ whole: boolean; got: s
   const ups: { id: number; x: number; y: number }[] = [];
   const got: string[] = [];
   const t0 = performance.now();
+  // The button pressed and where it was: taken out or moved before the finger lifts, WebKit makes no click (a tap on ⌄
+  // that came, down and up, and scrolled nothing, 1 run in 4 here; 取消進駐 on mobile's runs).
+  let pressed: { el: HTMLElement; parent: Element | null; out: string[] } | null = null;
+  // Taken out with what holds it and put back (the same parent after: a row moved as a whole), while the finger is down.
+  const taken = (list: MutationRecord[]) => {
+    const p = pressed;
+    if (p === null) return;
+    for (const m of list)
+      for (const n of m.removedNodes)
+        if (n === p.el || n.contains(p.el)) p.out.push(n === p.el ? "它" : n instanceof Element ? `${n.tagName.toLowerCase()}.${String(n.className).split(" ")[0]}` : "-");
+  };
+  const watch = new MutationObserver(taken);
+  watch.observe(document.body, { childList: true, subtree: true });
   const on = (e: Event) => {
     if (!(e instanceof PointerEvent)) return;
     const p = { id: e.pointerId, x: e.clientX, y: e.clientY };
-    if (got.length < 24) got.push(`${e.type.slice(7)}@${describe(e.target instanceof Element ? e.target : null)}(${Math.round(p.x)},${Math.round(p.y)})+${Math.round(performance.now() - t0)}`);
+    const target = e.target instanceof Element ? e.target : null;
+    const b = target?.closest<HTMLElement>("button") ?? null;
+    let moved = "";
+    if (e.type === "pointerdown") pressed = b === null ? null : { el: b, parent: b.parentElement, out: [] };
+    else if (pressed !== null) {
+      taken(watch.takeRecords());
+      moved = !pressed.el.isConnected ? "（按下的按鈕已拆掉）" : pressed.el.parentElement !== pressed.parent ? "（按下的按鈕被搬走）" : pressed.out.length > 0 ? `（按著時被拿下又放回 ${pressed.out.length} 次：${[...new Set(pressed.out)].join("、")}）` : "";
+    }
+    if (got.length < 24) got.push(`${e.type.slice(7)}@${describe(target)}(${Math.round(p.x)},${Math.round(p.y)})+${Math.round(performance.now() - t0)}${moved}`);
     if (e.type === "pointerdown") downs.push(p);
     else ups.push(p);
   };
   for (const t of ["pointerdown", "pointerup", "pointercancel"]) document.addEventListener(t, on, { capture: true, passive: true });
+  // Touches as the page left them (cancelled: no click), and the click, from the start (it may come in the same task as the
+  // finger lifts, before this returns).
+  const touch = (e: Event) => {
+    if (got.length < 30) got.push(`${e.type}${e.defaultPrevented ? "（取消了）" : ""}@${describe(e.target instanceof Element ? e.target : null)}+${Math.round(performance.now() - t0)}`);
+  };
+  for (const t of ["touchend", "click"]) document.addEventListener(t, touch, { passive: true });
   // next is null a moment before it comes again (a runner waiting for null after its gesture sees it).
   await sleep(250);
   setLine({ seq: ++seq, id, ...g });
   while (!complete(g, ups, downs) && performance.now() - t0 < DELIVER_MS) await sleep(30);
   for (const t of ["pointerdown", "pointerup", "pointercancel"]) document.removeEventListener(t, on, { capture: true });
+  for (const t of ["touchend", "click"]) document.removeEventListener(t, touch);
+  watch.disconnect();
   setLine(null);
   return { whole: complete(g, ups, downs), got };
 }
@@ -555,6 +588,12 @@ async function runStep(st: Step): Promise<boolean> {
   // Held by the step's own wish, not by the snapshot's paused flag: a step right after another's 繼續 read 「paused」 still on a
   // slow page, held nothing, and the villager aimed at walked off (CI's slowest, run 47275134331; 1.5 CPUs here).
   const freeze = st.freeze !== false && window.__proto?.ready === true;
+  // Let go of the game held, if it is still the page's: 回開局畫面 after a game over lets it go (main.ts endOver, #630) and
+  // 重來 makes another; hook() then threw 「no game」 and the walk stopped there (part 6, step 19).
+  const held = freeze ? hook() : null;
+  const release = (): void => {
+    if (held !== null && window.__proto?.game === held) held.resume();
+  };
   if (freeze) await holdStill();
   else {
     await frame();
@@ -566,7 +605,7 @@ async function runStep(st: Step): Promise<boolean> {
   let g = st.gesture();
   for (const t2 = performance.now(); typeof g === "string" && performance.now() - t2 < 3000; g = st.gesture()) await sleep(100);
   if (typeof g === "string") {
-    if (freeze) hook().resume();
+    release();
     return fail("page", `${g}（看得到的按鈕：${buttonsSeen()}）`, null, []);
   }
   let got: string[] = [];
@@ -576,46 +615,68 @@ async function runStep(st: Step): Promise<boolean> {
     // What was selected as it came, and the mode (a tap that never selected, or one undone after: the note tells them apart).
     if (window.__proto?.ready === true) got.push(`到時選取 ${JSON.stringify(hook().selection().units.slice(0, 6))} 建築 ${String(hook().selection().building)} 看的 ${JSON.stringify(hook().inspected())} 那一點 ${JSON.stringify(hook().pickIdAt(g.x, g.y))} 模式 ${hook().mode()} 手勢 ${before}→${JSON.stringify(hook().gestures())} 鏡頭 ${hook().camera().flinging ? "滑動中" : "停"}`);
     if (!d.whole) {
-      if (freeze) hook().resume();
+      release();
       return machine(`手勢沒有到（${Math.round(DELIVER_MS / 1000)} 秒）`, g, got);
     }
   }
-  if (freeze) hook().resume();
-  // The check, again and again: the world's ticks, and seconds at most.
-  tick0 = tickNow();
-  markFrames();
-  const secs = st.secs ?? 60;
-  const t1 = performance.now();
-  let beat = t1;
-  let note = st.check();
-  // Its ticks gone by, still 3 frames drawn after before it is judged: the panel's numbers are written as the screen is drawn,
-  // and a starved page went on ticking (the simulation's worker) with no frame for 5 s (1.5 CPUs, 3 pages: 少派 read 2 → 2
-  // with the game's own count already 1, 6 s, 4 frames, the last 5 s before).
-  let framesAtTicks: number | null = null;
-  const ticksGone = (): boolean => {
-    if (st.ticks === null || tickNow() - tick0 < st.ticks) return false;
-    framesAtTicks ??= frames;
-    return frames - framesAtTicks >= 3;
+  release();
+  const t3 = performance.now();
+  // The selection panel built again in the 3 s after (its key: a building's queue, 暫停, …): its scroll back at the top, its
+  // buttons new (1.5 CPUs, 4 runs in 4: ⌄'s click came, the panel was built again 22–275 ms after, 捲 0).
+  const rebuilt = new MutationObserver((list) => {
+    for (const m of list) if (m.removedNodes.length > 0 && got.length < 40) got.push(`重建@${(m.target as Element).className}+${Math.round(performance.now() - t3)}`);
+  });
+  const body0 = document.querySelector(".sel-info .sel-body");
+  if (body0 !== null) rebuilt.observe(body0, { childList: true });
+  setTimeout(() => rebuilt.disconnect(), 3000);
+  // Clicks later still, till the step is judged (a busy page).
+  const clicked = (e: Event) => {
+    if (got.length < 30) got.push(`click@${describe(e.target instanceof Element ? e.target : null)}+${Math.round(performance.now() - t3)} 後`);
   };
-  while (note !== "" && performance.now() - t1 < secs * 1000 && !ticksGone() && gpuLostAt === null) {
-    await sleep(100);
-    note = st.check();
-    if (performance.now() - beat >= BEAT_MS) {
-      beat = performance.now();
-      setLine(null);
+  document.addEventListener("click", clicked, { capture: true, passive: true });
+  // The check, again and again: the world's ticks, and seconds at most.
+  const judge = async (): Promise<boolean> => {
+    tick0 = tickNow();
+    markFrames();
+    const secs = st.secs ?? 60;
+    const t1 = performance.now();
+    let beat = t1;
+    let note = st.check();
+    // Its ticks gone by, still 3 frames drawn after before it is judged: the panel's numbers are written as the screen is drawn,
+    // and a starved page went on ticking (the simulation's worker) with no frame for 5 s (1.5 CPUs, 3 pages: 少派 read 2 → 2
+    // with the game's own count already 1, 6 s, 4 frames, the last 5 s before).
+    let framesAtTicks: number | null = null;
+    const ticksGone = (): boolean => {
+      if (st.ticks === null || tickNow() - tick0 < st.ticks) return false;
+      framesAtTicks ??= frames;
+      return frames - framesAtTicks >= 3;
+    };
+    while (note !== "" && performance.now() - t1 < secs * 1000 && !ticksGone() && gpuLostAt === null) {
+      await sleep(100);
+      note = st.check();
+      if (performance.now() - beat >= BEAT_MS) {
+        beat = performance.now();
+        setLine(null);
+      }
     }
+    if (gpuLostAt !== null && note !== "") return machine(`WebGL 掉了（${note}）`, g, got);
+    if (note === "") {
+      record(rec("ok", "", g, got, tick0));
+      setLine(null);
+      return true;
+    }
+    // Out of seconds before its ticks, or with the screen not drawn since: a machine too slow to tell.
+    if (st.ticks !== null && tickNow() - tick0 < st.ticks) return machine(`${secs} 秒只走了 ${tickNow() - tick0} tick（要 ${st.ticks}）：${note}`, g, got);
+    if (framesAtTicks !== null && frames - framesAtTicks < 3) return machine(`${st.ticks} tick 走完後畫面只畫了 ${frames - framesAtTicks} 次（${framesNote()}）：${note}`, g, got);
+    return fail("fail", note, g, got);
+  };
+  try {
+    return await judge();
+  } finally {
+    document.removeEventListener("click", clicked, { capture: true });
   }
-  if (gpuLostAt !== null && note !== "") return machine(`WebGL 掉了（${note}）`, g, got);
-  if (note === "") {
-    record(rec("ok", "", g, got, tick0));
-    setLine(null);
-    return true;
-  }
-  // Out of seconds before its ticks, or with the screen not drawn since: a machine too slow to tell.
-  if (st.ticks !== null && tickNow() - tick0 < st.ticks) return machine(`${secs} 秒只走了 ${tickNow() - tick0} tick（要 ${st.ticks}）：${note}`, g, got);
-  if (framesAtTicks !== null && frames - framesAtTicks < 3) return machine(`${st.ticks} tick 走完後畫面只畫了 ${frames - framesAtTicks} 次（${framesNote()}）：${note}`, g, got);
-  return fail("fail", note, g, got);
 }
+
 
 // --- what stops the game, not this page (as lab/stable-buttons.ts) ----------------------------------------------------
 
@@ -657,7 +718,9 @@ function recordMachine(): void {
 // --- the parts ------------------------------------------------------------------------------------------------------
 
 /** 開局: 難度 簡單, 開始; the e2e scenario's game running. */
+/** 選難度 and 開始 (on the start screen as when the page opened: also after 回開局畫面 once a game ended, #630). */
 function start(): Step[] {
+  let old: unknown;
   return [
     {
       id: "difficulty",
@@ -671,8 +734,12 @@ function start(): Step[] {
     {
       id: "start",
       label: "開始",
+      // Not the game before, if one ended here (it goes only once its record is kept: main.ts endOver).
+      prepare: () => {
+        old = window.__proto?.game;
+      },
       gesture: () => tapOn(document.getElementById("start-game"), "開始"),
-      check: () => (window.__proto?.ready === true && hook().header().scenario === 1 && hook().header().tick > 0 ? "" : "遊戲還沒開始"),
+      check: () => (window.__proto?.ready === true && window.__proto.game !== old && hook().header().scenario === 1 && hook().header().tick > 0 ? "" : "遊戲還沒開始"),
       ticks: null,
       secs: 90,
       needed: true,
@@ -1511,7 +1578,858 @@ function part3(): Step[] {
   ];
 }
 
-const PART_STEPS: Record<number, () => Step[]> = { 1: part1, 2: part2, 3: part3 };
+/** Ours of these ids still alive. */
+function alive(ids: readonly number[]): number[] {
+  const all = new Set(hook().units().map((u) => u.id));
+  return ids.filter((id) => all.has(id));
+}
+/** The e2e squad by the small town, ours (sorted ids). */
+function squadIds(): number[] {
+  const me = hook().me();
+  return hook()
+    .units()
+    .filter((u) => u.owner === me && (u.type === SPEARMAN || u.type === RANGED) && Math.abs(u.cx - SQUAD.x) <= 5 && Math.abs(u.cy - SQUAD.y) <= 3)
+    .map((u) => u.id)
+    .sort((a, b) => a - b);
+}
+/** Not ours, on the screen, where a tap picks that very unit. */
+function tappableFoes(): { id: number; x: number; y: number; hp: number }[] {
+  const g = hook();
+  const me = g.me();
+  return g
+    .units()
+    .filter((u) => u.owner !== me && onField(u.sx, u.sy))
+    .filter((u) => {
+      const p = g.pickIdAt(u.sx, u.sy);
+      return p !== null && p.kind === "unit" && p.id === u.id;
+    })
+    .map((u) => ({ id: u.id, x: round(u.sx), y: round(u.sy), hp: u.hp }));
+}
+/** A tap on open ground at about this cell (the camera there already; `explored` false: in the fog too), or why not. */
+function groundTap(cx: number, cy: number, explored = true): { gesture: Gesture; cell: { x: number; y: number } } | string {
+  const g = hook();
+  for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1], [2, 0], [0, 2]]) {
+    const cell = g.openCellNear(cx + dx, cy + dy, explored);
+    if (cell === null) continue;
+    const p = g.cellToScreen(cell.x, cell.y);
+    if (onField(p.x, p.y) && g.pickAt(p.x, p.y) === null) return { gesture: { how: "tap", x: round(p.x), y: round(p.y) }, cell };
+  }
+  return `(${cx},${cy}) 附近沒有點得到的空地`;
+}
+/** The average distance of these (alive) to a cell's middle. */
+function meanDistance(ids: readonly number[], c: { x: number; y: number }): number {
+  const list = hook()
+    .units()
+    .filter((u) => ids.includes(u.id));
+  return list.reduce((sum, u) => sum + Math.hypot(u.fx - (c.x + 0.5), u.fy - (c.y + 0.5)), 0) / Math.max(1, list.length);
+}
+/** Our soldiers hiding in `building`, and those on their way in (order Garrison, not inside yet). */
+function hidingIn(building: number): { inside: number; coming: number[] } {
+  const g = hook();
+  const me = g.me();
+  const b = g.buildings().find((v) => v.id === building);
+  const coming = g
+    .units()
+    .filter((u) => u.owner === me && u.order === GARRISON && u.target === building && u.action !== HIDDEN)
+    .map((u) => u.id);
+  return { inside: b?.soldiers ?? 0, coming };
+}
+
+/** The panel's body: how far it scrolled of how far it can, and where `e`, its foot and the pinned rows are (a note). */
+function panelScroll(e: Element | null): string {
+  const body = document.querySelector<HTMLElement>(".sel-info .sel-body");
+  const box = (q: Element | null) => {
+    const r = q?.getBoundingClientRect();
+    return r === undefined ? "-" : `${Math.round(r.top)}–${Math.round(r.bottom)}`;
+  };
+  const down = document.querySelector<HTMLElement>('.sel-info [aria-label="往下捲"]');
+  return `⌄ ${down === null ? "沒有" : down.hidden ? "藏著" : box(down)}，捲了 ${body?.scrollTop ?? "-"}／${body === null ? "-" : body.scrollHeight - body.clientHeight}，本體 ${box(body)}、它 ${box(e)}、腳 ${box(document.querySelector(".sel-info .sel-foot"))}、釘住 ${box(document.querySelector(".sel-info .sel-pinned"))}`;
+}
+/** The steps that make the squad 編隊 1 (the bar's 軍團畫面 → 改成剛才選的; the squad selected by the hook first). */
+function saveSquad(s: Record<string, unknown>): Step[] {
+  const g = () => hook();
+  const GROUP_1 = ".groups > button:nth-child(1)";
+  const formal = () => document.documentElement.dataset.ui === "r6";
+  return [
+    {
+      id: "group-1",
+      label: "選了部隊，點編隊 1",
+      prepare: () => {
+        const ids = squadIds();
+        if (ids.length < 8) return `部隊不在那裡（${ids.length} 名）`;
+        s.squad = ids;
+        g().select(ids);
+        g().centerOn(SQUAD.x, SQUAD.y - 1, 0.8);
+        return undefined;
+      },
+      gesture: () => tapOn(document.querySelector<HTMLElement>(GROUP_1), "編隊 1"),
+      check: () => (/編隊 1/.test(document.querySelector(formal() ? ".sel-bar .bar-title" : ".sel-info .sel-head")?.textContent ?? "") ? "" : "沒有換到編隊 1"),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "legion-open",
+      label: "打開軍團畫面",
+      gesture: () => {
+        if (!formal()) return null;
+        const b = button(/^軍團畫面$/);
+        return b?.getAttribute("aria-expanded") === "true" ? null : tapOn(b, "軍團畫面");
+      },
+      check: () => (button(/^改成剛才選的 \d+ 名$/) !== null ? "" : "軍團畫面沒有「改成剛才選的」"),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "group-save",
+      label: "改成剛才選的：存成編隊 1",
+      gesture: () => tapOn(button(/^改成剛才選的 \d+ 名$/), "改成剛才選的"),
+      check: () => (JSON.stringify([...(g().groups()[0] ?? [])].sort((a, b) => a - b)) === JSON.stringify(s.squad) ? "" : `編隊 1 是 ${JSON.stringify(g().groups()[0])}`),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+  ];
+}
+
+/**
+ * Part 4, 戰鬥: 移動 by the button, 堅守, 攻擊 a militiaman of the small town (his life goes down, the squad 積極 again),
+ * 全軍撤退; then by the main city 進駐, its panel's 召回 (編隊 1), ＋遠程 and 全部離開 (the user 2026-12-01, A).
+ */
+function part4(): Step[] {
+  const s: Record<string, unknown> = {};
+  const g = () => hook();
+  // South-east of the squad, 7 cells from the militiaman on the town's south-east corner (the ranged see 8, shoot 6),
+  // 13 from its middle (the militia stay on their walls till the town is fought).
+  const SPOT = { x: 33, y: 42 };
+  const squad = () => alive(s.squad as number[]);
+  const stances = () => [
+    ...new Set(
+      g()
+        .units()
+        .filter((u) => squad().includes(u.id))
+        .map((u) => u.stance),
+    ),
+  ];
+  return [
+    ...start(),
+    ...saveSquad(s),
+    {
+      id: "move-button",
+      label: "移動",
+      prepare: () => {
+        g().select(squad());
+        g().centerOn(SPOT.x, SPOT.y + 3, 0.8);
+        return undefined;
+      },
+      gesture: () => tapOn(button(/^移動/), "移動"),
+      check: () => (g().mode() === "retreat" ? "" : `模式 ${g().mode()}`),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "move-there",
+      label: "點地面：部隊走過去",
+      gesture: () => {
+        const t = groundTap(SPOT.x, SPOT.y);
+        if (typeof t === "string") return t;
+        s.to = t.cell;
+        s.mark = g().sent().length;
+        return t.gesture;
+      },
+      check: () => {
+        const sent = sentSince(s.mark as number).some((c) => c.c === "retreat");
+        const d = meanDistance(squad(), s.to as { x: number; y: number });
+        return sent && d <= 2.5 ? "" : `送出 retreat：${sent}，離那一點平均 ${d.toFixed(1)} 格`;
+      },
+      ticks: 900,
+      needed: true,
+    },
+    {
+      id: "more",
+      label: "更多（堅守在裡面）",
+      prepare: () => {
+        g().select(squad());
+        return undefined;
+      },
+      gesture: () => {
+        const more = document.querySelector<HTMLElement>(".cmds > .more-btn");
+        return more === null || more.getAttribute("aria-expanded") === "true" || button(/^堅守/) !== null ? null : tapOn(more, "更多");
+      },
+      check: () => (button(/^堅守/) !== null ? "" : "看不到堅守"),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "hold",
+      label: "堅守",
+      gesture: () => tapOn(button(/^堅守/), "堅守"),
+      check: () => (JSON.stringify(stances()) === "[1]" ? "" : `姿態 ${JSON.stringify(stances())}`),
+      ticks: 120,
+    },
+    {
+      id: "attack-button",
+      label: "攻擊",
+      prepare: () => {
+        g().select(squad());
+        return undefined;
+      },
+      gesture: () => tapOn(button(/^攻擊/), "攻擊"),
+      check: () => (g().mode() === "advance" ? "" : `模式 ${g().mode()}`),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "attack-foe",
+      label: "點城牆上的民兵：他的生命變少、部隊回到積極",
+      gesture: () => {
+        const v = middleMost(tappableFoes());
+        if (v === undefined) return "畫面上沒有點得到的敵兵";
+        s.foe = v.id;
+        s.foeHp = v.hp;
+        s.mark = g().sent().length;
+        return { how: "tap", x: v.x, y: v.y };
+      },
+      check: () => {
+        const sent = sentSince(s.mark as number).some((c) => c.c === "attack" && c.target === s.foe);
+        const foe = g()
+          .units()
+          .find((u) => u.id === s.foe);
+        const hurt = foe === undefined || foe.hp < (s.foeHp as number);
+        return sent && hurt && JSON.stringify(stances()) === "[0]" ? "" : `送出 attack：${sent}，敵兵 #${String(s.foe)} 生命 ${String(s.foeHp)} → ${foe === undefined ? "倒了" : foe.hp}，姿態 ${JSON.stringify(stances())}`;
+      },
+      ticks: 900,
+    },
+    {
+      id: "retreat-all",
+      label: "全軍撤退：部隊往主城走",
+      prepare: () => {
+        const home = g().home();
+        if (home === null) return "沒有主城";
+        s.home = { x: home.cx + 1, y: home.cy + 1 };
+        s.from = meanDistance(squad(), s.home as { x: number; y: number });
+        s.mark = g().sent().length;
+        return undefined;
+      },
+      gesture: () => tapOn(button(/^全軍撤退$/), "全軍撤退"),
+      check: () => {
+        const sent = (g().sent() as Record<string, unknown>[]).slice(s.mark as number).some((c) => c.c === "retreat");
+        const d = meanDistance(squad(), s.home as { x: number; y: number });
+        return sent && d <= (s.from as number) - 4 ? "" : `送出 retreat：${sent}，離主城平均 ${(s.from as number).toFixed(1)} → ${d.toFixed(1)} 格`;
+      },
+      ticks: 600,
+      needed: true,
+    },
+    {
+      id: "enter-button",
+      label: "選遠程兵，按進駐",
+      prepare: async () => {
+        const main = ownBuilding(MAIN_CITY);
+        if (main === null) return "沒有主城";
+        s.main = main.id;
+        // Home first (全軍撤退 above): the ranged by the main city, the camera on it.
+        const near = () =>
+          g()
+            .units()
+            .filter((u) => squad().includes(u.id) && u.type === RANGED && Math.hypot(u.fx - (main.cx + 2), u.fy - (main.cy + 2)) <= 12);
+        for (const t0 = performance.now(); near().length < alive((s.squad as number[]).filter((id) => g().units().some((u) => u.id === id && u.type === RANGED))).length && performance.now() - t0 < 60_000; ) await sleep(300);
+        const ranged = near().map((u) => u.id);
+        if (ranged.length === 0) return "主城旁邊沒有編隊 1 的遠程兵";
+        s.ranged = ranged;
+        const why = lookAt(main.id);
+        g().select(ranged);
+        return why;
+      },
+      gesture: () => tapOn(button(/^進駐/), "進駐"),
+      check: () => (g().mode() === "enter" ? "" : `模式 ${g().mode()}`),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "enter-main",
+      label: "點主城：遠程兵躲進去",
+      gesture: () => tapBuilding(s.main as number, "主城"),
+      check: () => {
+        const h = hidingIn(s.main as number);
+        const n = alive(s.ranged as number[]).length;
+        return h.inside === n && h.coming.length === 0 ? "" : `主城裡 ${h.inside} 名、正過來 ${h.coming.length} 名，要 ${n} 名`;
+      },
+      ticks: 1200,
+      secs: 90,
+      needed: true,
+    },
+    {
+      id: "select-main",
+      label: "點主城",
+      prepare: () => lookAt(s.main as number),
+      gesture: () => tapBuilding(s.main as number, "主城"),
+      check: () => (g().selection().building === s.main ? "" : "沒有選到主城"),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "scroll-down",
+      label: "往下捲（召回在下面）",
+      // The main city's panel on the app's screen: the queue's line, its kept places, then the hiding line under the fold.
+      gesture: () => {
+        const r = button(/^編隊 1 的 \d+ 名召回$/);
+        if (r !== null && typeof tapOn(r, "召回") !== "string") return null;
+        return tapOn(button(/^往下捲$/), "往下捲");
+      },
+      check: () => {
+        const r = button(/^編隊 1 的 \d+ 名召回$/);
+        const t = tapOn(r, "編隊 1 的…召回");
+        return typeof t === "string" ? `${t}；${panelScroll(r)}` : "";
+      },
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "recall",
+      label: "編隊 1 召回：都出來",
+      gesture: () => tapOn(button(/^編隊 1 的 \d+ 名召回$/), "編隊 1 的…召回"),
+      check: () => {
+        const h = hidingIn(s.main as number);
+        return h.inside === 0 && h.coming.length === 0 ? "" : `主城裡 ${h.inside} 名、正過來 ${h.coming.length} 名`;
+      },
+      ticks: 300,
+      needed: true,
+    },
+    {
+      id: "call-one",
+      label: "＋遠程：叫 1 名躲進來",
+      gesture: () => tapOn(button(/^叫 1 名遠程兵?躲進來$/), "＋遠程"),
+      check: () => {
+        const h = hidingIn(s.main as number);
+        return h.inside + h.coming.length === 1 ? "" : `主城裡 ${h.inside} 名、正過來 ${h.coming.length} 名`;
+      },
+      ticks: 300,
+      needed: true,
+    },
+    {
+      id: "leave-all",
+      label: "全部離開：裡面的、正過來的都不進去",
+      gesture: () => tapOn(button(/^全部離開$/), "全部離開"),
+      check: () => {
+        const h = hidingIn(s.main as number);
+        const kept = document.querySelector(".sel-info .call-waiting")?.textContent ?? "";
+        return h.inside === 0 && h.coming.length === 0 && kept === "" ? "" : `主城裡 ${h.inside} 名、正過來 ${h.coming.length} 名，留的位子「${kept}」`;
+      },
+      ticks: 300,
+    },
+  ];
+}
+
+/** The open 攻下…！ dialog (搶還是治理), or null. */
+function choiceDialog(): HTMLElement | null {
+  return [...document.querySelectorAll<HTMLElement>("[role=dialog]")].find((d) => visible(d) && /攻下/.test(d.getAttribute("aria-label") ?? d.textContent ?? "")) ?? null;
+}
+/** The number the dialog's 留守 shows. */
+function keepShown(): number | null {
+  const n = Number(choiceDialog()?.querySelector('[aria-label^="留守幾名"]')?.textContent ?? "");
+  return Number.isFinite(n) && choiceDialog() !== null ? n : null;
+}
+
+/**
+ * Part 5, 城鎮: 攻擊 on the small town's gate (its life goes down, then it breaks), the town taken (攻下小鎮！), 留守 + and −,
+ * 治理 (repairing, one stays), 全軍 and 移動 away: the town stays ours, no revolt counting down.
+ */
+function part5(): Step[] {
+  const s: Record<string, unknown> = {};
+  const g = () => hook();
+  const squad = () => alive(s.squad as number[]);
+  const town = () => g().towns().find((t) => t.id === s.town);
+  const gateHp = () => g().buildings().find((b) => b.id === s.gate)?.hp;
+  return [
+    ...start(),
+    {
+      id: "attack-button",
+      label: "選部隊，按攻擊",
+      prepare: () => {
+        const ids = squadIds();
+        if (ids.length < 8) return `部隊不在那裡（${ids.length} 名）`;
+        s.squad = ids;
+        // The small town nearest the squad and its gate nearest it, in sight (assault.spec.ts's scene).
+        const mid = { x: SQUAD.x, y: SQUAD.y };
+        const t = g()
+          .towns()
+          .filter((v) => v.size === 0)
+          .sort((a, b) => Math.hypot(a.cx - mid.x, a.cy - mid.y) - Math.hypot(b.cx - mid.x, b.cy - mid.y) || a.id - b.id)[0];
+        if (t === undefined) return "地圖上沒有小鎮";
+        s.town = t.id;
+        const gate = g()
+          .buildings()
+          .filter((b) => b.type === GATE && Math.hypot(b.cx - t.cx, b.cy - t.cy) <= t.radius + 1)
+          .sort((a, b) => Math.hypot(a.cx - mid.x, a.cy - mid.y) - Math.hypot(b.cx - mid.x, b.cy - mid.y) || a.id - b.id)[0];
+        if (gate === undefined) return "看不到那座小鎮的城門";
+        s.gate = gate.id;
+        g().select(ids);
+        g().centerOn(gate.cx, gate.cy + 2, 1);
+        return undefined;
+      },
+      gesture: () => tapOn(button(/^攻擊/), "攻擊"),
+      check: () => (g().mode() === "advance" ? "" : `模式 ${g().mode()}`),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "attack-gate",
+      label: "點城門：城門生命變少",
+      gesture: () => {
+        s.gateHp = gateHp();
+        s.mark = g().sent().length;
+        return tapBuilding(s.gate as number, "城門");
+      },
+      check: () => {
+        const sent = sentSince(s.mark as number).some((c) => c.c === "attack" && c.target === s.gate);
+        const hp = gateHp();
+        return sent && (hp === undefined || hp < (s.gateHp as number)) ? "" : `送出 attack：${sent}，城門生命 ${String(s.gateHp)} → ${String(hp)}`;
+      },
+      ticks: 1800,
+      needed: true,
+    },
+    {
+      id: "gate-broken",
+      label: "破門",
+      gesture: () => null,
+      check: () => (gateHp() === undefined ? "" : `城門生命 ${String(gateHp())}`),
+      ticks: 7200,
+      secs: 240,
+      needed: true,
+    },
+    {
+      id: "taken",
+      label: "攻下小鎮：問搶還是治理",
+      gesture: () => null,
+      check: () => (choiceDialog() !== null ? "" : `小鎮 ${JSON.stringify(town())}`),
+      ticks: 7200,
+      secs: 240,
+      needed: true,
+    },
+    {
+      id: "keep-more",
+      label: "留守 +",
+      prepare: () => {
+        s.keep = keepShown();
+        return s.keep === null ? "看不到留守幾名" : undefined;
+      },
+      gesture: () => tapOn(button(/^多留守 1 名/, choiceDialog() ?? document), "多留守 1 名"),
+      check: () => (keepShown() === (s.keep as number) + 1 ? "" : `留守 ${String(s.keep)} → ${String(keepShown())}`),
+      ticks: null,
+      secs: 10,
+    },
+    {
+      id: "keep-less",
+      label: "留守 −",
+      prepare: () => {
+        s.keep = keepShown();
+        return s.keep === null ? "看不到留守幾名" : undefined;
+      },
+      gesture: () => tapOn(button(/^少留守 1 名/, choiceDialog() ?? document), "少留守 1 名"),
+      check: () => (keepShown() === Math.max(0, (s.keep as number) - 1) ? "" : `留守 ${String(s.keep)} → ${String(keepShown())}`),
+      ticks: null,
+      secs: 10,
+    },
+    {
+      id: "govern",
+      label: "治理：修繕中，留一名守城",
+      prepare: () => {
+        s.mark = g().sent().length;
+        return undefined;
+      },
+      gesture: () => tapOn(button(/^治理/, choiceDialog() ?? document), "治理"),
+      check: () => {
+        const sent = sentSince(s.mark as number).some((c) => c.c === "town_choice" && c.town === s.town && c.choice === 1);
+        const t = town();
+        return sent && t?.state === 3 && t.owner === g().me() && t.garrison >= 1 ? "" : `送出 town_choice：${sent}，小鎮 ${JSON.stringify(t)}`;
+      },
+      ticks: 1800,
+      needed: true,
+    },
+    {
+      id: "army",
+      label: "全軍：選到部隊，不含留守的",
+      prepare: () => {
+        g().select([]);
+        return undefined;
+      },
+      gesture: () => tapOn(button(/^全軍 \d+$/), "全軍"),
+      check: () => {
+        const sel = g().selection().units;
+        const kept = g().garrison(s.town as number);
+        const ok = sel.length > 0 && !sel.some((id) => kept.includes(id)) && squad().every((id) => sel.includes(id) || kept.includes(id));
+        s.marching = sel;
+        return ok ? "" : `選到 ${JSON.stringify(sel)}，留守 ${JSON.stringify(kept)}，部隊 ${JSON.stringify(squad())}`;
+      },
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "move-button",
+      label: "移動",
+      prepare: () => {
+        g().centerOn(SQUAD.x, SQUAD.y + 3, 0.8);
+        return undefined;
+      },
+      gesture: () => tapOn(button(/^移動/), "移動"),
+      check: () => (g().mode() === "retreat" ? "" : `模式 ${g().mode()}`),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "leave",
+      label: "點城外的地面：部隊都出城，小鎮還是我們的、沒有叛離",
+      gesture: () => {
+        const t = groundTap(SQUAD.x, SQUAD.y);
+        if (typeof t === "string") return t;
+        s.mark = g().sent().length;
+        return t.gesture;
+      },
+      check: () => {
+        const t = town();
+        if (t === undefined) return "小鎮不在了";
+        const marching = alive(s.marching as number[]);
+        const out = g()
+          .units()
+          .filter((u) => marching.includes(u.id) && Math.hypot(u.fx - (t.cx + 0.5), u.fy - (t.cy + 0.5)) <= t.radius)
+          .map((u) => u.id);
+        const sent = sentSince(s.mark as number).some((c) => c.c === "retreat");
+        return sent && out.length === 0 && t.owner === g().me() && t.garrison >= t.garrisonNeeded && t.revoltTimer === 0 ? "" : `送出 retreat：${sent}，還在城裡 ${JSON.stringify(out)}，小鎮 ${JSON.stringify(t)}`;
+      },
+      ticks: 1800,
+    },
+  ];
+}
+
+/** The result screen (局後統計) open, or null. */
+function resultPage(): HTMLElement | null {
+  return [...document.querySelectorAll<HTMLElement>(".dialog.result, [role=dialog]")].find((d) => visible(d) && /勝利|失敗|平手/.test(d.getAttribute("aria-label") ?? "")) ?? null;
+}
+
+/**
+ * Part 6, 攻城和打主城: 砲坊 (the 弓兵場 it needs built first by the page, as a player would have), 攻擊 on the enemy's main
+ * city with two 攻城砲 till it falls: 勝利 (局後統計, a tab, 回開局畫面); then a new game, 投降: 失敗, 重來 (ceo 2026-12-02: the
+ * victory screen on the real simulation had no test). No rule or main city changed for it (ceo: ask first).
+ */
+function part6(): Step[] {
+  const s: Record<string, unknown> = {};
+  const g = () => hook();
+  const RANGE_HALL = 7;
+  const SIEGE_WORKS = 14;
+  const SIEGE = 6;
+  // Round the big town in the middle (walls 39–57 both ways) and the small one by the south-east corner (74–88): south of
+  // the first, then north to 9–10 cells south of the enemy's main city (76–79, 14–17): it shoots 9, a siege engine 10 and
+  // sees 10 (rules(): units[6], arrows.mainCity).
+  const VIA = { x: 70, y: 58 };
+  // In their sight (10) of the city's south side with room to spare (at (75,26) one run in two saw it, one did not).
+  const NEAR = { x: 76, y: 24 };
+  const works = () => g().buildings().find((b) => b.id === s.works) ?? null;
+  const siege = () => alive(s.siege as number[]);
+  const foeCity = () => g().buildings().find((b) => b.type === MAIN_CITY && b.owner === 1 - g().me()) ?? null;
+  // The first leg by 移動 then the ground; the second by the ground alone (D-094: a tap on the ground is 移動): they may
+  // still be 移動中 where the first ended, the bar's 移動 then 取消移動.
+  const go = (id: string, label: string, to: { x: number; y: number }, ticks: number, secs: number, byButton: boolean): Step[] => [
+    {
+      id: `${id}-button`,
+      label: byButton ? "選攻城砲，按移動" : "選攻城砲",
+      prepare: () => {
+        if (siege().length === 0) return "攻城砲都不在了";
+        g().select(siege());
+        g().centerOn(to.x, to.y + 3, 0.8);
+        return undefined;
+      },
+      gesture: () => (byButton ? tapOn(button(/^移動/), "移動") : null),
+      check: () => (!byButton || g().mode() === "retreat" ? "" : `模式 ${g().mode()}`),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id,
+      label,
+      gesture: () => {
+        // Across the map: not seen yet (a move into the fog, as main-flow.spec.ts's into the town).
+        const t = groundTap(to.x, to.y, false);
+        if (typeof t === "string") return t;
+        s.to = t.cell;
+        s.mark = g().sent().length;
+        return t.gesture;
+      },
+      check: () => {
+        const sent = sentSince(s.mark as number).some((c) => c.c === "retreat");
+        const d = meanDistance(siege(), s.to as { x: number; y: number });
+        const see = to !== NEAR || foeCity() !== null;
+        return sent && d <= 2.5 && see ? "" : `送出 retreat：${sent}，離那一點平均 ${d.toFixed(1)} 格（${siege().length} 台）${see ? "" : "，看不到敵方主城"}`;
+      },
+      ticks,
+      secs,
+      needed: true,
+    },
+  ];
+  return [
+    ...start(),
+    {
+      id: "range-built",
+      label: "（測試頁派村民蓋的）弓兵場蓋好：砲坊要先有它",
+      prepare: () => {
+        const home = g().home();
+        if (home === null) return "沒有主城";
+        const spot = g().buildSpotNear(RANGE_HALL, home.cx + 8, home.cy - 4);
+        if (spot === null) return "主城旁找不到能蓋弓兵場的地方";
+        const farmers = ownUnits(FARMER).slice(0, 4);
+        if (farmers.length === 0) return "沒有村民";
+        s.builders = farmers;
+        g().send({ c: "build", u: farmers, type: RANGE_HALL, x: spot.x, y: spot.y });
+        return undefined;
+      },
+      gesture: () => null,
+      check: () => {
+        const b = g()
+          .buildings()
+          .find((v) => v.owner === g().me() && v.type === RANGE_HALL);
+        return (b?.progress ?? 0) >= 1000 ? "" : `弓兵場蓋到 ${Math.floor((b?.progress ?? 0) / 10)}%`;
+      },
+      ticks: 2400,
+      secs: 120,
+      needed: true,
+    },
+    {
+      id: "build-menu",
+      label: "選了村民，按建造",
+      prepare: () => {
+        const home = g().home();
+        if (home === null) return "沒有主城";
+        const spot = g().buildSpotNear(SIEGE_WORKS, home.cx + 8, home.cy + 1);
+        if (spot === null) return "主城旁找不到能蓋砲坊的地方";
+        s.spot = spot;
+        g().select(alive(s.builders as number[]));
+        g().centerOn(spot.x + 1, spot.y + 3, 1);
+        return undefined;
+      },
+      gesture: () => tapOn(button(/^建造$/), "建造"),
+      check: () => (button(/^砲坊/) !== null ? "" : "建造的清單沒有砲坊"),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "pick-works",
+      label: "砲坊：出現預覽",
+      gesture: () => tapOn(button(/^砲坊/), "砲坊"),
+      check: () => (g().placement() !== null ? "" : "沒有預覽"),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "place-works",
+      label: "點空地：預覽到那裡、能蓋",
+      gesture: () => {
+        const spot = s.spot as { x: number; y: number };
+        // 3 × 3: the finger on its middle cell.
+        const p = g().cellToScreen(spot.x + 1, spot.y + 1);
+        if (!onField(p.x, p.y)) return `那一格不在戰場上（${describe(document.elementFromPoint(p.x, p.y))}）`;
+        return { how: "tap", x: round(p.x), y: round(p.y) };
+      },
+      check: () => {
+        const p = g().placement();
+        return p !== null && p.valid ? "" : `預覽：${JSON.stringify(p)}`;
+      },
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "confirm-works",
+      label: "✓：砲坊的工地",
+      prepare: () => {
+        s.mark = g().sent().length;
+        const p = g().placement();
+        s.at = p === null ? null : { x: p.cellX, y: p.cellY };
+        return undefined;
+      },
+      gesture: () => tapOn(button(/^確定蓋在這裡$/), "確定蓋在這裡"),
+      check: () => {
+        const at = s.at as { x: number; y: number } | null;
+        const sent = sentSince(s.mark as number).some((c) => c.c === "build" && c.type === SIEGE_WORKS);
+        const b = g()
+          .buildings()
+          .find((v) => v.owner === g().me() && v.type === SIEGE_WORKS && (at === null || (v.cx === at.x && v.cy === at.y)));
+        if (b !== undefined) s.works = b.id;
+        return sent && b !== undefined ? "" : `送出 build：${sent}，工地：${b !== undefined}`;
+      },
+      ticks: 300,
+      needed: true,
+    },
+    {
+      id: "works-built",
+      label: "砲坊蓋好",
+      gesture: () => null,
+      check: () => ((works()?.progress ?? 0) >= 1000 ? "" : `蓋到 ${Math.floor((works()?.progress ?? 0) / 10)}%`),
+      ticks: 3000,
+      secs: 120,
+      needed: true,
+    },
+    {
+      id: "tap-works",
+      label: "點砲坊",
+      prepare: () => lookAt(s.works as number),
+      gesture: () => tapBuilding(s.works as number, "砲坊"),
+      check: () => (g().selection().building === s.works ? "" : "沒有選到砲坊"),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "train-siege",
+      label: "訓練攻城砲兩次：練出兩台",
+      prepare: () => {
+        s.before = ownUnits(SIEGE);
+        s.mark = g().sent().length;
+        return undefined;
+      },
+      gesture: () => {
+        const t = tapOn(button(/^訓練攻城砲/), "訓練攻城砲");
+        return typeof t === "string" ? t : { ...t, times: 2, gap: 400 };
+      },
+      check: () => {
+        const fresh = ownUnits(SIEGE).filter((id) => !(s.before as number[]).includes(id));
+        s.siege = fresh;
+        const sent = sentSince(s.mark as number).filter((c) => c.c === "train" && c.type === SIEGE).length;
+        return fresh.length >= 2 ? "" : `送出 train ${sent} 次，練出 ${fresh.length} 台`;
+      },
+      ticks: 2400,
+      secs: 120,
+      needed: true,
+    },
+    ...go("move-via", "點大城東南邊的地面：攻城砲繞過去", VIA, 4800, 180, true),
+    ...go("move-near", "直接點敵方主城南邊的地面：攻城砲走到看得到它", NEAR, 3600, 150, false),
+    {
+      id: "attack-button",
+      label: "按攻擊",
+      prepare: () => {
+        const c = foeCity();
+        if (c === null) return "看不到敵方主城";
+        s.city = c.id;
+        g().select(siege());
+        g().centerOn(c.cx + 1.5, c.cy + 5, 0.8);
+        return undefined;
+      },
+      gesture: () => tapOn(button(/^攻擊/), "攻擊"),
+      check: () => (g().mode() === "advance" ? "" : `模式 ${g().mode()}`),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "attack-city",
+      label: "點敵方主城：生命變少",
+      gesture: () => {
+        s.cityHp = foeCity()?.hp;
+        s.mark = g().sent().length;
+        return tapBuilding(s.city as number, "敵方主城");
+      },
+      check: () => {
+        const sent = sentSince(s.mark as number).some((c) => c.c === "attack" && c.target === s.city);
+        const hp = foeCity()?.hp;
+        return sent && (hp === undefined || hp < (s.cityHp as number)) ? "" : `送出 attack：${sent}，主城生命 ${String(s.cityHp)} → ${String(hp)}`;
+      },
+      ticks: 1800,
+      needed: true,
+    },
+    {
+      id: "won",
+      label: "敵方主城被摧毀：勝利畫面",
+      gesture: () => null,
+      check: () => {
+        const r = resultPage();
+        return r !== null && /勝利/.test(r.getAttribute("aria-label") ?? "") ? "" : `${r === null ? "沒有結果畫面" : `結果「${r.getAttribute("aria-label") ?? ""}」`}，敵方主城生命 ${String(foeCity()?.hp)}`;
+      },
+      ticks: 3600,
+      secs: 150,
+      needed: true,
+    },
+    {
+      id: "stats-tab",
+      label: "局後統計：點「戰鬥」分頁",
+      gesture: () => tapOn(button(/^戰鬥$/, resultPage() ?? document), "戰鬥"),
+      check: () => (button(/^戰鬥$/, resultPage() ?? document)?.getAttribute("aria-selected") === "true" ? "" : "「戰鬥」分頁沒有選上"),
+      ticks: null,
+      secs: 10,
+    },
+    {
+      id: "to-start",
+      label: "回開局畫面：和剛開頁面時一樣，大按鈕是開始",
+      gesture: () => tapOn(button(/^回開局畫面$/, resultPage() ?? document), "回開局畫面"),
+      // The ended game is not offered again (ceo 2026-12-06, #630): no 繼續這局, no 重來.
+      check: () => {
+        const b = document.getElementById("start-game");
+        const again = document.getElementById("restart-game");
+        return b !== null && visible(b) && resultPage() === null && b.textContent === "開始" && (again === null || !visible(again)) ? "" : `${b !== null && visible(b) ? `開局畫面的大按鈕「${b.textContent ?? ""}」${again !== null && visible(again) ? "，有重來" : ""}` : "沒有回到開局畫面"}`;
+      },
+      ticks: null,
+      secs: 20,
+      needed: true,
+    },
+    ...start(),
+    {
+      id: "menu",
+      label: "選單",
+      gesture: () => tapOn(button(/^選單$/), "選單"),
+      check: () => (button(/^投降$/) !== null ? "" : "選單裡沒有投降"),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "surrender",
+      label: "投降",
+      gesture: () => tapOn(button(/^投降$/), "投降"),
+      check: () => (/確定投降/.test(document.querySelector<HTMLElement>("[role=dialog]:not([hidden])")?.getAttribute("aria-label") ?? "") ? "" : "沒有問確定投降"),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "surrender-sure",
+      label: "確定投降：失敗畫面",
+      gesture: () => tapOn(button(/^投降$/), "投降"),
+      check: () => {
+        const r = resultPage();
+        return r !== null && /失敗/.test(r.getAttribute("aria-label") ?? "") && /投降/.test(r.textContent ?? "") ? "" : `${r === null ? "沒有結果畫面" : `結果「${r.getAttribute("aria-label") ?? ""}」`}`;
+      },
+      ticks: null,
+      secs: 20,
+      needed: true,
+    },
+    {
+      id: "restart",
+      label: "重來：開新的一局",
+      // Another game: the page's hook made again (main.ts newGame). Not by its tick: read before 重來 it was 5 once (why,
+      // not verified), and a new game's is below that only a moment.
+      prepare: () => {
+        s.oldGame = window.__proto?.game;
+        return undefined;
+      },
+      gesture: () => tapOn(button(/^重來$/, resultPage() ?? document), "重來"),
+      check: () => (resultPage() === null && window.__proto?.ready === true && window.__proto.game !== undefined && window.__proto.game !== s.oldGame && hook().header().tick > 0 ? "" : `結果畫面 ${resultPage() !== null}，${window.__proto?.game === s.oldGame ? "同一局" : "新的一局"}，tick ${window.__proto?.ready === true ? hook().header().tick : "-"}`),
+      ticks: null,
+      secs: 60,
+    },
+  ];
+}
+
+const PART_STEPS: Record<number, () => Step[]> = { 1: part1, 2: part2, 3: part3, 4: part4, 5: part5, 6: part6 };
 
 /** The run, once the page is the walk page (?test=1&walk=k, main.ts). */
 export async function runWalk(): Promise<void> {
@@ -1520,7 +2438,8 @@ export async function runWalk(): Promise<void> {
   if (q.get("scenario") !== "e2e" || q.get("ai") !== "0" || q.get("tps") === null) {
     q.set("scenario", "e2e");
     q.set("ai", "0");
-    if (q.get("tps") === null) q.set("tps", "60");
+    // Part 6 at 100 (as main-flow.spec.ts): its siege engines walk the map across, 90 cells at 1.8 a second at 60.
+    if (q.get("tps") === null) q.set("tps", q.get("walk") === "6" ? "100" : "60");
     location.replace(`${location.pathname}?${q.toString()}${location.hash}`);
     return;
   }
@@ -1539,7 +2458,12 @@ export async function runWalk(): Promise<void> {
   planned = steps.length;
   setLine(null);
   for (const st of steps) {
-    if (!(await runStep(st))) break;
+    // A throw here is the page's own mistake: said, and the walk over (not a page left waiting for the test's time).
+    const go = await runStep(st).catch((err: unknown) => {
+      results.errors.push(`第 ${stepNo} 步丟出：${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    });
+    if (!go) break;
   }
   waiting = "";
   setLine(null, true);

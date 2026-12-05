@@ -343,8 +343,7 @@ export class Hud {
       toggleRefill: (i: number) => this.toggleRefill(i),
       groupGrow: (i: number) => game.army.groups[i].grow,
       toggleGrow: (i: number) => this.toggleGrow(i),
-      // Those still there: a chip held while one of its kind fell still names him (ceo 2026-12-06: not built again under a finger).
-      selectOnly: (units: number[]) => game.apply([{ kind: "select", units: units.filter((id) => (game.view?.unitRow(id) ?? -1) >= 0) }]),
+      selectOnly: (units: number[]) => game.apply([{ kind: "select", units }]),
       // 正式介面 (R6-30): × is what 重設 was, back to nothing selected (選位置, the preview, the build menu too).
       clearSelection: () => (this.formal ? game.reset() : game.apply([{ kind: "clear" }])),
       groupView: () => game.groupView,

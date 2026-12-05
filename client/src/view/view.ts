@@ -87,13 +87,6 @@ export class GameView implements IntentWorld {
   /** learnRocks' cells under a known building, kept between snapshots (it runs on each one). */
   private built: Uint8Array | null = null;
   selection: { units: number[]; building: number | null } = { units: [], building: null };
-  /**
-   * Counts the player's own changes of the selection (Game.apply: a tap, a box, 編隊, 閒置, a double tap, one taken out
-   * in the panel, 取消選取), not the game's (the soldiers selected fell, went into a building, were left to 留守). The
-   * panels show the same selection while it is the same (ceo 2026-12-06): what the game took out of it waits for the
-   * finger to lift (ui/hud/panels.ts).
-   */
-  selectionEpoch = 0;
   /** A foreign unit, building, node or town the player tapped with nothing of theirs selected. */
   inspected: Pick | null = null;
   /** Is this world point on screen? Set by the game from the camera. */

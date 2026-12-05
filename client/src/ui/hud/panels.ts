@@ -570,8 +570,6 @@ export class SelectionInfo {
   private readonly down: HTMLButtonElement | null;
   /** The building whose training queue has shown since it was selected: emptied, its line keeps its height (D-155). */
   private queueHeld: number | null = null;
-  /** view.selectionEpoch when the panel was built for its key (update: emptied by the game or by the player). */
-  private epoch = 0;
 
   /** The fade and the ⌄ while the body has more under its foot, scrolled to its end none (ceo 2026-11-07). */
   private showMore(): void {
@@ -630,11 +628,7 @@ export class SelectionInfo {
     // The same thing shown, only what changes in it changed: not under a finger (its button would go, no click), and its
     // scroll kept. Another selection: at once, from the top.
     const same = key !== this.key && subjectOf(key) === subjectOf(this.key);
-    // Emptied by the game, not by the player (the soldiers selected all fell, went into a building or were left to 留守:
-    // the same view.selectionEpoch): as above, the panel hidden once the finger lifts (ceo 2026-12-06). A building of ours
-    // selected that went down: at once, as before (its buttons would train in what is not there).
-    const shrunk = key === "none" && this.key.startsWith("u:") && view.selectionEpoch === this.epoch;
-    const held = (same || shrunk) && this.host.pressHeld();
+    const held = same && this.host.pressHeld();
     // Scrolled down, how far from its end (the same lines in sight once all is in again: the updaters' lines, the ⌄ row
     // under it, placeDown). From the end: what changes is above them (the queue's line comes and goes with 自動村民), a
     // scrollTop kept took 召回 under the ⌄ row (2 runs in 6, 2026-12-06).
@@ -645,7 +639,6 @@ export class SelectionInfo {
       // Another selection: a queue line kept for the one before is not kept any more.
       if (this.queueHeld !== null && !key.startsWith(`b:${this.queueHeld}:`)) this.queueHeld = null;
       this.key = key;
-      this.epoch = view.selectionEpoch;
       this.updaters = [];
       this.frame.replaceChildren(this.el);
       this.el.replaceChildren();
@@ -663,9 +656,7 @@ export class SelectionInfo {
       const ids = barMode ? this.barUnits(view) : [];
       const kinds = [...new Set(ids.map((id) => view.unitType(id)))].sort((a, b) => a - b).join(".");
       const barKey = barMode ? `${key}|${kinds}` : "";
-      // The bar (the soldiers selected, 正式介面) as the panel: who of them is left, or none left, waits for the finger.
-      const barHeld = barKey !== this.barKey && this.host.pressHeld() && (subjectOf(barKey) === subjectOf(this.barKey) || (barKey === "" && shrunk));
-      if (barKey !== this.barKey && !barHeld) {
+      if (barKey !== this.barKey) {
         this.barKey = barKey;
         this.barUpdaters = [];
         this.bar.replaceChildren();
@@ -680,8 +671,8 @@ export class SelectionInfo {
         }
         this.barFit = "";
       }
-      if (!barHeld) for (const u of this.barUpdaters) u();
-      if (barMode && !barHeld) {
+      for (const u of this.barUpdaters) u();
+      if (barMode) {
         // Over the bar there is no 收起 (軍團 shuts it): no fold left from a panel before.
         this.frame.classList.remove("collapsed");
         this.fitBar();
@@ -884,17 +875,15 @@ export class SelectionInfo {
   }
 
   /**
-   * The panel's key: what it shows (before 「|」: the player's selection of soldiers, the building and whether it is built,
-   * the town and whose) and what of it changes as it goes (after: who of the soldiers is left, the queue, 暫停, the trains
-   * not in yet, 經濟分配, 預留). Either changed, it is built again; only the second, it keeps its scroll, and not while a
-   * finger is on it (ceo 2026-12-06, A).
+   * The panel's key: what it shows (before 「|」: the building and whether it is built, the town and whose) and what of it
+   * changes as it goes (after: the queue, 暫停, the trains not in yet, 經濟分配, 預留). Either changed, it is built again;
+   * only the second, it keeps its scroll, and not while a finger is on it (ceo 2026-12-06, A).
    */
   private keyFor(view: GameView): string {
     const sel = view.selection;
     const group = this.host.groupView();
     if (group !== null) return `g:${group}`;
-    // The player's selection (view.selectionEpoch), then who of it is left: one fallen is the same selection (ceo 2026-12-06).
-    if (sel.units.length > 0) return `u:${view.selectionEpoch}|${sel.units.join(",")}`;
+    if (sel.units.length > 0) return `u:${sel.units.join(",")}`;
     if (sel.building !== null) {
       const o = view.buildingRow(sel.building);
       const b = view.curr?.snap.buildings;
@@ -1848,24 +1837,20 @@ export class CommandArea {
   update(): void {
     const view = this.host.view();
     if (view === null || view.curr === null) return;
-    // The player's selection (view.selectionEpoch): another one opens on the main page. A soldier of it fallen, gone into
-    // a building or left to 留守 is the same selection (ceo 2026-12-06): its page stays. The building selected gone: at
-    // once, as before.
-    const ident = `${view.selectionEpoch}|${view.selection.building}`;
+    const ident = `${view.selection.units.join(",")}|${view.selection.building}`;
     if (ident !== this.ident) {
       this.ident = ident;
       this.page = "main";
     }
-    // Who of it is left, too (after 「|」): the buttons act on the units it held when they were built, so another soldier
-    // of the same kind needs buttons of his own. Built for one fallen meanwhile, a button still names him: the simulation
-    // takes only its player's living units (core/commands.ts ownUnits; ids are not used again), so he is left out.
+    // The selection itself too: the buttons act on the units it held when they were built, so
+    // another soldier of the same kind needs buttons of his own.
     // On the 建造 page, what each building still needs (round 7's `requires`).
     const needs = this.page === "build" ? BUILDABLE.map((t) => missingFor(view.rules, t, view.ownFinishedTypes()).join(".")).join("/") : "";
     // What the buttons act on (the selection, the page, the mode) before 「|」; what of it changes as it goes after (their
     // orders and stances, a building's queue…): only that changed, not under a finger, its scroll kept (ceo 2026-12-06, A;
     // press-hold.ts).
     const subject = `${ident}|${this.page}|${this.host.mode()}`;
-    const key = `${subject}|${view.selection.units.join(",")}|${this.keyFor(view)}|${needs}`;
+    const key = `${subject}|${this.keyFor(view)}|${needs}`;
     const same = key !== this.key && subject === this.subject;
     if (key === this.key || (same && this.host.pressHeld())) {
       if (this.page === "build" && `${innerWidth}x${innerHeight}` !== this.fitSize) this.fitBuildPage();

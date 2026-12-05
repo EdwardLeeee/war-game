@@ -21,16 +21,6 @@ const SCROLL_QUIET_MS = 250;
  * must not keep the panels as they are for good. A long press on a button past it: built again as before the hold.
  */
 const HOLD_MAX_MS = 4000;
-let holdMaxMs = HOLD_MAX_MS;
-
-/**
- * Tests: a press holds this long at most (HOLD_MAX_MS otherwise). A test holding while the game changes what is under
- * the finger, on a machine whose WebKit draws a frame in seconds (2 s for the first, 1.5 CPUs and another test beside it),
- * would reach HOLD_MAX_MS before the change is drawn (held-fall.spec).
- */
-export function holdMaxForTest(ms: number): void {
-  holdMaxMs = ms;
-}
 
 /** Made once for the page (pressHeld); its listeners stay as long as it does. */
 class PressHold {
@@ -99,7 +89,7 @@ class PressHold {
   /** A finger or the mouse on the panels, their click still to come, or a scroll in them going on. */
   held(): boolean {
     const now = performance.now();
-    const pressed = (this.pointers.size > 0 || this.touching) && now - this.downAt < holdMaxMs;
+    const pressed = (this.pointers.size > 0 || this.touching) && now - this.downAt < HOLD_MAX_MS;
     return pressed || now < this.until || now - this.scrolledAt < SCROLL_QUIET_MS;
   }
 }

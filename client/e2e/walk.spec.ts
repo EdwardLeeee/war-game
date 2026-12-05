@@ -11,7 +11,7 @@ import { expect, type Page, test } from "@playwright/test";
 const SAFE = { top: 0, right: 59, bottom: 20, left: 59 };
 const DELAY_MS = Number(process.env.WALK_DELAY_MS ?? "0");
 const STALL_STEP = Number(process.env.WALK_STALL_STEP ?? "-1");
-const PARTS = 3;
+const PARTS = 6;
 
 test.use({ viewport: { width: 932, height: 430 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
 test.describe.configure({ mode: "parallel" });
