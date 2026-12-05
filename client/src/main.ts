@@ -1236,3 +1236,6 @@ if (measureNow !== null && cutShort === null) void newGame(ART_MEASURE_SCENARIO,
 // 按鈕不動 (the user 2026-11-27, ceo; lab/stable-buttons.ts): the test page that taps every button, for Playwright and the
 // app's XCUITest. Loaded only then.
 if (params.test && params.mock && new URLSearchParams(location.search).get("stable") === "1") void import("./lab/stable-buttons.ts").then((m) => m.runStableButtons());
+// 走一遍 (the user 2026-12-01; ceo 2026-12-02; lab/walk.ts): the game played through on the real simulation, a part at a
+// time, for Playwright and the app's XCUITest. Loaded only then.
+if (params.test && !params.mock && new URLSearchParams(location.search).get("walk") !== null) void import("./lab/walk.ts").then((m) => m.runWalk());
