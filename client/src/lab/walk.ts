@@ -2533,6 +2533,7 @@ function part7(): Step[] {
     needed: true,
   });
   const at = (...ids: string[]) => () => (ids.includes(tut()?.phase ?? "") ? "" : `${phaseNote()}，要 ${ids.join(" 或 ")}`);
+  // The waits' ticks: twice the most of 5 runs here (4 at full speed, 1 at 1.5 CPUs with the 7 parts at once, 2026-12-06).
   return [
     {
       id: "tutorial",
@@ -2613,7 +2614,7 @@ function part7(): Step[] {
       needed: true,
     },
     tap("tut-confirm", "✓：兵營的工地", "✓", ".place-ok", () => (own(BARRACKS) !== null && at("3d")() === "" ? "" : `工地 ${own(BARRACKS) !== null}，${phaseNote()}`), 300, 20),
-    { id: "tut-built", label: "兵營蓋好：第 4 步練兵", gesture: () => null, check: () => atPhase("4a"), ticks: 4000, secs: 120, needed: true },
+    { id: "tut-built", label: "兵營蓋好：第 4 步練兵", gesture: () => null, check: () => atPhase("4a"), ticks: 2400, secs: 120, needed: true },
     // 4 練兵.
     tap("tut-tap-barracks", "4 練兵：點兵營", "兵營", "#stage", () => (g().selection().building === own(BARRACKS)?.id && framed()?.closest(".cmds") != null ? "" : `選到建築 ${String(g().selection().building)}，框在 ${describe(framed())}`), null, 10),
     tap("tut-train", "訓練槍兵按 5 下", "訓練槍兵", ".cmds", at("4b", "5a"), 300, 20, {
@@ -2650,25 +2651,25 @@ function part7(): Step[] {
       secs: 20,
       needed: true,
     },
-    tap("tut-rally", "點發亮的地方：兵走過去，第 6 步編軍團", "發亮的地方", "#stage", () => atPhase("6a"), 2000, 60),
+    tap("tut-rally", "點發亮的地方：兵走過去，第 6 步編軍團", "發亮的地方", "#stage", () => atPhase("6a"), 1200, 60),
     // 6 編軍團.
     tap("tut-group", "6 編軍團：按 1", "1", ".groups", () => (tut()?.phase === "6b" && framed()?.closest(".sel-info") != null ? "" : `${phaseNote()}，框在 ${describe(framed())}`), null, 20),
     tap("tut-replace", "改成剛才選的：第 7 步守家", "改成剛才選的", ".sel-info", () => atPhase("7a"), null, 20),
     // 7 守家: the computer's squad comes (core's near_home).
     tap("tut-retreat", "7 守家：敵人來了，按全軍撤退", "全軍撤退", ".retreat-all-btn", at("7b", "8a"), 300, 20),
-    { id: "tut-foes", label: "敵人走近：框住敵人（或全軍、帶我去看）", gesture: () => null, check: () => atPhase("7b"), ticks: 3000, secs: 60, needed: true },
+    { id: "tut-foes", label: "敵人走近：框住敵人（或全軍、帶我去看）", gesture: () => null, check: () => atPhase("7b"), ticks: 900, secs: 60, needed: true },
     ifFramed("tut-army-7", "全軍（沒選著兵時，教學先框它）", "全軍", ".army-btn", notArmy),
     seeIt("tut-see-foe", "敵人"),
-    tap("tut-foe", "點框住的敵人：軍團去打，打光，第 8 步打城鎮", "敵人", "#stage", () => atPhase("8a"), 6000, 120),
+    tap("tut-foe", "點框住的敵人：軍團去打，打光，第 8 步打城鎮", "敵人", "#stage", () => atPhase("8a"), 1500, 120),
     // 8 打城鎮: 治理, then 進駐.
     ifFramed("tut-army-8", "8 打城鎮：全軍（沒選著兵時，教學先框它）", "全軍", ".army-btn", notArmy),
     seeIt("tut-see-town", "小鎮"),
-    tap("tut-town", "點框住的小鎮：打倒民兵、攻下，問搶還是治理", "小鎮", "#stage", () => atPhase("8b"), 8000, 150),
+    tap("tut-town", "點框住的小鎮：打倒民兵、攻下，問搶還是治理", "小鎮", "#stage", () => atPhase("8b"), 4200, 150),
     tap("tut-govern", "治理（卡片在左邊）", "治理", ".dialog", at("8c", "8d"), 300, 20),
-    { id: "tut-repaired", label: "城修好：選軍團按進駐", gesture: () => null, check: () => atPhase("8d"), ticks: 1500, secs: 60, needed: true },
+    { id: "tut-repaired", label: "城修好：選軍團按進駐", gesture: () => null, check: () => atPhase("8d"), ticks: 450, secs: 60, needed: true },
     ifFramed("tut-group-8", "按 1（沒選著兵時，教學先框它）", "1", ".groups", () => (framed()?.closest(".cmds") != null ? "" : `${phaseNote()}，框在 ${describe(framed())}`)),
     tap("tut-enter", "進駐：小鎮亮起來、有標籤", "進駐", ".cmds", () => (g().mode() === "enter" && framedTag() ? "" : `模式 ${g().mode()}，框在 ${describe(framed())}（不在標籤上）`), null, 20),
-    tap("tut-tag", "點小鎮的標籤：軍團進城守著，第 9 步打下對手主城", "小鎮的標籤", onTag, () => atPhase("9a"), 600, 30),
+    tap("tut-tag", "點小鎮的標籤：軍團進城守著，第 9 步打下對手主城", "小鎮的標籤", onTag, () => atPhase("9a"), 450, 30),
     // 9 打下對手主城: core's siege works (siege), two engines, then everyone at the computer's main city.
     tap("tut-works", "9 打下對手主城：點砲坊", "砲坊", "#stage", () => (g().selection().building === own(SIEGE_WORKS)?.id && framed()?.closest(".cmds") != null ? "" : `選到建築 ${String(g().selection().building)}，框在 ${describe(framed())}`), null, 10),
     tap("tut-siege", "訓練攻城砲按 2 下", "訓練攻城砲", ".cmds", at("9b", "9c"), 300, 20, {
@@ -2677,7 +2678,7 @@ function part7(): Step[] {
         return typeof t === "string" ? t : { ...t, times: 2, gap: 400 };
       },
     }),
-    { id: "tut-siege-done", label: "兩門攻城砲練好", gesture: () => null, check: () => atPhase("9c"), ticks: 4000, secs: 120, needed: true },
+    { id: "tut-siege-done", label: "兩門攻城砲練好", gesture: () => null, check: () => atPhase("9c"), ticks: 1200, secs: 120, needed: true },
     ifFramed("tut-army-9", "全軍（選的裡沒有攻城砲時，教學先框它）", "全軍", ".army-btn", notArmy),
     seeIt("tut-see-city", "對手主城"),
     tap(
@@ -2693,7 +2694,7 @@ function part7(): Step[] {
           .find((b) => b.type === MAIN_CITY && b.owner !== g().me());
         return `${phaseNote()}，對手主城生命 ${city?.hp ?? "-"}`;
       },
-      30000,
+      2700,
       400,
     ),
     {
