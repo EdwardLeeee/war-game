@@ -68,15 +68,35 @@ final class SmokeUITests: XCTestCase {
     /// anywhere else, and every other issue, as XCTest records it.
     private var queryTimeouts = 0
     private var waiting = 0
+    /// In terminate() before its last try: XCUITest's "Failed to terminate" let pass, the app's state read instead.
+    private var terminating = false
     override func record(_ issue: XCTIssue) {
         let d = issue.compactDescription
-        if waiting > 0 && (d.contains("Timed out while evaluating UI query") || d.contains("Failed to get matching snapshots")) {
+        if waiting > 0 && (d.contains("Timed out while evaluating UI query") || d.contains("Failed to get matching snapshot")) {
             queryTimeouts += 1
             print(String(format: "SMOKE %6.1fs WARNING: UI query timed out (%d so far): %@ (at %lld)",
                          Date().timeIntervalSince(t0), queryTimeouts, String(d.prefix(140)), epochMs()))
             return
         }
+        if terminating && d.contains("Failed to terminate") {
+            print(String(format: "SMOKE %6.1fs WARNING: %@ (at %lld)", Date().timeIntervalSince(t0), String(d.prefix(140)), epochMs()))
+            return
+        }
         super.record(issue)
+    }
+
+    /// app.terminate() that one "Failed to terminate" does not end (main's run 47510986079, 2026-12-05:
+    /// testOldBuildSave on a 7 GB runner): the app's state read, and terminate again 3 s later, three
+    /// tries in all; the last one's failure is XCTest's as ever.
+    private func terminate() {
+        for attempt in 1 ... 3 {
+            terminating = attempt < 3
+            app.terminate()
+            terminating = false
+            if app.state == .notRunning { return }
+            log("terminate \(attempt): the app still running (state \(app.state.rawValue)); again in 3 s")
+            sleep(3)
+        }
     }
 
     /// waitForExistence that a timed-out UI query does not end early: asked again 3 s later, until
@@ -139,15 +159,24 @@ final class SmokeUITests: XCTestCase {
         return label
     }
 
-    /// The game time the HUD shows (m:ss) in seconds; nil when none is on screen.
+    /// The game time the HUD shows (m:ss) in seconds; nil when none is on screen. A wait too: a
+    /// timed-out UI query in it (run 47511390805's bg-trips, 2026-12-05: the runner at 4% free) is
+    /// let pass and the clock read again 3 s later, three reads in all; nil if none answered.
     private func gameSeconds() -> Int? {
-        let clocks = app.descendants(matching: .staticText).matching(NSPredicate(format: "label MATCHES %@", "^[0-9]+:[0-9]{2}$"))
-        var best: Int?
-        for i in 0 ..< clocks.count {
-            let parts = clocks.element(boundBy: i).label.split(separator: ":")
-            if parts.count == 2, let m = Int(parts[0]), let s = Int(parts[1]) { best = max(best ?? 0, m * 60 + s) }
+        waiting += 1
+        defer { waiting -= 1 }
+        for attempt in 1 ... 3 {
+            let before = queryTimeouts
+            let clocks = app.descendants(matching: .staticText).matching(NSPredicate(format: "label MATCHES %@", "^[0-9]+:[0-9]{2}$"))
+            var best: Int?
+            for i in 0 ..< clocks.count {
+                let parts = clocks.element(boundBy: i).label.split(separator: ":")
+                if parts.count == 2, let m = Int(parts[0]), let s = Int(parts[1]) { best = max(best ?? 0, m * 60 + s) }
+            }
+            if queryTimeouts == before { return best }
+            if attempt < 3 { sleep(3) }
         }
-        return best
+        return nil
     }
 
     /// Waits until the HUD's game time reaches `seconds`, closing any 知道了 dialog on the way
@@ -731,7 +760,7 @@ final class SmokeUITests: XCTestCase {
             let left = Int64(wait * 1000) - (epochMs() - pressed)
             if left > 0 { usleep(useconds_t(left * 1000)) }
             log("KILL \(k + 1) terminate at +\(epochMs() - press) ms")
-            app.terminate()
+            terminate()
             app.launch()
             let goOn = first(.button, "label BEGINSWITH %@", "繼續上一局")
             if !waitLong(goOn, timeout: 180) {
@@ -755,7 +784,7 @@ final class SmokeUITests: XCTestCase {
 
         // 美術 back to its default, checked (ceo 2026-12-01): a key left "off" would give the next
         // test or the next launch on this simulator a game without art. On the start screen again.
-        app.terminate()
+        terminate()
         app.launch()
         if !first(.button, "label BEGINSWITH %@", "繼續上一局").waitForExistence(timeout: 180) { log("no 繼續上一局 on the start screen after the last kill") }
         let artNow = setArt("mobile-art-default", want: "null")
@@ -850,7 +879,7 @@ final class SmokeUITests: XCTestCase {
         let (press, pressed) = pressHome("away and killed")
         log("pressed Home")
         sleep(5)
-        app.terminate()
+        terminate()
         log("terminated")
 
         // 5. Opened again: 「繼續上一局（第 N 分）」 with N ≥ 2.
@@ -942,7 +971,7 @@ final class SmokeUITests: XCTestCase {
             start.tap()
             let played = waitForGameTime(40, timeout: 300)
             if played < 40 { throw stop("the game time never passed 0:40 (last seen \(played) s)") }
-            app.terminate()
+            terminate()
             app.launch()
             if !start.waitForExistence(timeout: 180) { throw stop("開始 never appeared after the game") }
             kept = waitKeptSome(within: 10)
@@ -956,7 +985,7 @@ final class SmokeUITests: XCTestCase {
         link.tap()
         if waitKept(old, within: 10) != old { throw stop("the kept game's build was not made \(old)") }
         log("kept game's build made \(old)")
-        app.terminate()
+        terminate()
         app.launch()
         log("opened again")
 
@@ -986,7 +1015,7 @@ final class SmokeUITests: XCTestCase {
         log("the new game at \(ran) s")
 
         // The kept game cleared, for the tests after.
-        app.terminate()
+        terminate()
         app.launch()
         if !start.waitForExistence(timeout: 180) { throw stop("開始 never appeared to clear the kept game") }
         let clear = app.links["mobile-save-clear"].firstMatch
