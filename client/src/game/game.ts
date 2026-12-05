@@ -1087,6 +1087,18 @@ export class Game implements GestureHost {
     return this.view?.header?.[H.tick] ?? 0;
   }
 
+  /** Frames the frame loop ran (loadState). */
+  private framesRun = 0;
+
+  /**
+   * Of what whenReady waits for, what has come (main.ts: 準備地圖 that ran over its limit says it): the simulation's
+   * answer to init (the map), its first snapshot, and the frames run (whenReady is let go on a frame).
+   */
+  loadState(): string {
+    const answered = !Number.isNaN(this.started.ready);
+    return [answered ? "模擬回了" : "模擬沒回", this.view?.curr != null ? "第一個畫面到了" : "第一個畫面沒到", `畫了 ${this.framesRun} 次`].join("、");
+  }
+
   /** Resolves once the first snapshot has been drawn. */
   whenReady(): Promise<void> {
     return new Promise((resolve) => {
@@ -3289,6 +3301,7 @@ export class Game implements GestureHost {
   private frozenNow: number | null = null;
 
   private frame(): void {
+    this.framesRun++;
     const now = this.frozenNow ?? performance.now();
     const dt = now - this.lastFrame;
     this.lastFrame = now;

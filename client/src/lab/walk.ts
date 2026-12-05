@@ -181,6 +181,8 @@ function setLine(next: Next | null, done = false): void {
     late: stray,
     gpuLost: gpuLostAt,
     machine: results.machine.slice(0, 5),
+    // Waits let go (the save's writes not answered in time: an IndexedDB stuck, main.ts hook.slow).
+    slow: window.__proto?.slow.slice(-3) ?? [],
     waiting: next === null && !done ? waiting : "",
     tick: tickNow(),
     ok: done && results.fails.length === 0 && results.errors.length === 0 && results.machine.length === 0 && gpuLostAt === null,
