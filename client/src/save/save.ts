@@ -132,14 +132,49 @@ export interface SaveBackend {
   clear(): Promise<void>;
 }
 
-/** The one saved game; storage failing never reaches the game. */
+/**
+ * How long a caller waits for its write (ceo 2026-12-06), then goes on: an IndexedDB that does not answer (iOS after
+ * the background, not verified: mobile's run 47544758558) must not keep a game from starting, 重來 from going on, or
+ * the saves every 30 seconds from piling up. The write itself stays queued (see SaveStore).
+ */
+export const SAVE_WAIT_MS = 5000;
+/** A new game takes the old save's place (D-083): waited for this long before the game shows. */
+export const CLEAR_WAIT_MS = 3000;
+
+/**
+ * A write's end for its caller: written (or cleared); failed (no storage, an error); late (not answered within its wait,
+ * still queued or under way); replaced (a later write took its place before it began).
+ */
+export type WriteResult = "written" | "failed" | "late" | "replaced";
+
+interface Write {
+  /** The save, or null: clear it. */
+  value: SavedGame | null;
+  end: (r: WriteResult) => void;
+}
+
+/**
+ * The one saved game; storage failing never reaches the game. One write at a time (they are all of the one key): one
+ * asked for while another is under way waits, and only the last one asked for does (the one before it is replaced, the
+ * game's state since is in the later one). A store that never answers holds one write under way and one waiting, never
+ * a queue of the game's logs.
+ */
 export class SaveStore {
   private readonly backend: Promise<SaveBackend | null>;
   /** The main thread's time in the last put (IndexedDB copies the save there), ms. */
   lastPutMs = 0;
+  private readonly saveWaitMs: number;
+  private readonly clearWaitMs: number;
+  /** A wait that ran out: which write (the page notes it for the tests and 走一遍's line). */
+  private readonly onLate: (what: "save" | "clear", waitMs: number) => void;
+  private writing = false;
+  private next: Write | null = null;
 
-  constructor(backend: Promise<SaveBackend | null>) {
+  constructor(backend: Promise<SaveBackend | null>, opts: { saveWaitMs?: number; clearWaitMs?: number; onLate?: (what: "save" | "clear", waitMs: number) => void } = {}) {
     this.backend = backend;
+    this.saveWaitMs = opts.saveWaitMs ?? SAVE_WAIT_MS;
+    this.clearWaitMs = opts.clearWaitMs ?? CLEAR_WAIT_MS;
+    this.onLate = opts.onLate ?? (() => {});
   }
 
   async load(): Promise<SavedGame | null> {
@@ -151,26 +186,64 @@ export class SaveStore {
     }
   }
 
-  /** Returns whether it was kept. */
+  /** Returns whether it was kept (written in time). */
   async save(s: SavedGame): Promise<boolean> {
-    try {
-      const b = await this.backend;
-      if (b === null) return false;
-      const t = performance.now();
-      const put = b.put(s);
-      this.lastPutMs = performance.now() - t;
-      await put;
-      return true;
-    } catch {
-      return false;
-    }
+    return (await this.write(s, this.saveWaitMs)) === "written";
   }
 
-  async clear(): Promise<void> {
+  clear(): Promise<WriteResult> {
+    return this.write(null, this.clearWaitMs);
+  }
+
+  private write(value: SavedGame | null, waitMs: number): Promise<WriteResult> {
+    return new Promise((resolve) => {
+      let ended = false;
+      const timer = setTimeout(() => {
+        if (ended) return;
+        ended = true;
+        this.onLate(value === null ? "clear" : "save", waitMs);
+        resolve("late");
+      }, waitMs);
+      const end = (r: WriteResult) => {
+        clearTimeout(timer);
+        if (ended) return;
+        ended = true;
+        resolve(r);
+      };
+      this.next?.end("replaced");
+      this.next = { value, end };
+      this.pump();
+    });
+  }
+
+  /** The waiting write, once none is under way. */
+  private pump(): void {
+    const w = this.next;
+    if (this.writing || w === null) return;
+    this.next = null;
+    this.writing = true;
+    void this.run(w.value).then((r) => {
+      this.writing = false;
+      w.end(r);
+      this.pump();
+    });
+  }
+
+  private async run(value: SavedGame | null): Promise<WriteResult> {
     try {
-      await (await this.backend)?.clear();
+      const b = await this.backend;
+      if (b === null) return "failed";
+      if (value === null) {
+        await b.clear();
+        return "written";
+      }
+      const t = performance.now();
+      const put = b.put(value);
+      this.lastPutMs = performance.now() - t;
+      await put;
+      return "written";
     } catch {
-      // Nothing kept, or nothing to clear.
+      return "failed";
     }
   }
 }
