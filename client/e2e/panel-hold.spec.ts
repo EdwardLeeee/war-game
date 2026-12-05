@@ -219,17 +219,31 @@ test("進駐模式，按著取消進駐時鏡頭動了（進駐的標籤和邊�
   await page.touchscreen.tap(e.x + e.width / 2, e.y + e.height / 2);
   await expect.poll(() => page.evaluate(() => window.__proto?.game?.mode())).toBe("enter");
   await expect.poll(() => page.locator(".enter-layer .enter-arrow").count(), { timeout: 10_000 }).toBeGreaterThan(0);
-  // What is made or taken out in the layer, and 取消進駐's clicks.
+  // Paused: no soldier of the squad hit or falling meanwhile. One that fell is another selection, the command area built
+  // again at once (as asked: a new selection is not waited for), its 取消進駐 a new button (CI's run 47548887645: the
+  // militia on the wall's corner shooting, 1 處被攻擊, 進駐 left by a click the old button's counter never saw). The
+  // layer lays out paused as going (the camera's rest).
+  await page.evaluate(() => window.__proto?.game?.pause());
+  await expect.poll(() => page.evaluate(() => window.__proto?.game?.header().paused)).toBe(true);
+  // What is made or taken out in the layer and in the command area, and clicks on 取消進駐 (whichever button it is).
   await page.evaluate(() => {
-    const w = window as unknown as { __changed: number; __clicks: number };
+    const w = window as unknown as { __changed: number; __clicks: number; __cmds: number };
     w.__changed = 0;
     w.__clicks = 0;
+    w.__cmds = 0;
     const layer = document.querySelector(".enter-layer");
     if (layer !== null) new MutationObserver((l) => (w.__changed += l.reduce((n, m) => n + m.addedNodes.length + m.removedNodes.length, 0))).observe(layer, { childList: true, subtree: true });
-    const b = [...document.querySelectorAll<HTMLButtonElement>(".cmds button")].find((x) => /^取消\s*進駐/.test(x.textContent ?? ""));
-    b?.addEventListener("click", () => w.__clicks++);
+    const cmds = document.querySelector(".cmds");
+    if (cmds !== null) new MutationObserver((l) => (w.__cmds += l.reduce((n, m) => n + m.removedNodes.length, 0))).observe(cmds, { childList: true });
+    document.addEventListener(
+      "click",
+      (e) => {
+        if (/^取消\s*進駐/.test((e.target as Element).closest("button")?.textContent ?? "")) w.__clicks++;
+      },
+      true,
+    );
   });
-  const count = (name: "__changed" | "__clicks") => page.evaluate((n) => (window as unknown as Record<string, number>)[n], name);
+  const count = (name: "__changed" | "__clicks" | "__cmds") => page.evaluate((n) => (window as unknown as Record<string, number>)[n], name);
   const cancel = page.getByRole("button", { name: /^取消\s*進駐/ });
   const c = await cancel.boundingBox();
   if (c === null) throw new Error("no 取消進駐");
@@ -238,11 +252,13 @@ test("進駐模式，按著取消進駐時鏡頭動了（進駐的標籤和邊�
   await page.mouse.move(c.x + c.width / 2, c.y + c.height / 2);
   await page.mouse.down();
   await page.evaluate(() => {
-    (window as unknown as { __changed: number }).__changed = 0;
+    (window as unknown as { __changed: number; __cmds: number }).__changed = 0;
+    (window as unknown as { __changed: number; __cmds: number }).__cmds = 0;
     window.__proto?.game?.centerOn(84, 44, 0.8);
   });
   await page.waitForTimeout(700);
   expect(await count("__changed"), "nothing made or taken out under the finger").toBe(0);
+  expect(await count("__cmds"), "the command area not built again under the finger").toBe(0);
   await page.mouse.up();
   await expect.poll(() => count("__clicks"), { timeout: 2_000 }).toBe(1);
   await expect.poll(() => page.evaluate(() => window.__proto?.game?.mode())).not.toBe("enter");
