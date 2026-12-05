@@ -8,8 +8,9 @@ import { selectForCommands, shot, watchErrors } from "./helpers.ts";
 import { tap } from "./touch.ts";
 
 const OUTPOST = 12;
-// hide=1: the 3 × 3 outpost men hide in (D-119), as the simulation's.
-const URL = "./?test=1&mock=1&r7=1&outpost=1&hide=1&tps=20&ui=r6";
+// hide=1: the 3 × 3 outpost men hide in (D-119), as the simulation's. res=0.5: the battlefield drawn at half (the page's
+// layout as the device's): at the app's 3 the players' 2 made every tap 5–7 s on CI (run 47505884266: 11 taps, past 120 s).
+const URL = "./?test=1&mock=1&r7=1&outpost=1&hide=1&tps=20&ui=r6&res=0.5";
 
 const placement = (page: Page) => page.evaluate(() => window.__proto?.game?.placement() ?? null);
 const sent = (page: Page) => page.evaluate(() => (window.__proto?.game?.sent() ?? []) as Record<string, unknown>[]);
@@ -43,8 +44,8 @@ test.describe("手機（app 尺寸）", () => {
   test.use({ viewport: { width: 932, height: 430 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
 
   test("放哨所：預覽下寫「自動」和原因；旋轉在打勾左邊、一樣大；按一次轉 45°、寫「轉過」；轉一圈回到自動；打勾帶著朝向蓋下去", async ({ page }, info) => {
-    // 32 s alone on this machine, past half the default 60 (the 60% rule, ceo): 120.
-    test.setTimeout(120_000);
+    // 33 s on 1 CPU here (WebKit, res=0.5), about 50 on CI (1.5 times as slow): twice that.
+    test.setTimeout(100_000);
     const check = watchErrors(page);
     await start(page);
     const spot = await placeOutpost(page);
@@ -94,8 +95,7 @@ test.describe("手機（app 尺寸）", () => {
   });
 
   test("蓋好以前也能轉：選自己的哨所，面板那一排最後是「轉向」；按了轉 45°（face），訊息條「已轉向」打勾", async ({ page }, info) => {
-    // 32 s alone on this machine, past half the default 60 (the 60% rule, ceo): 120.
-    test.setTimeout(120_000);
+    // 19 s on 1 CPU here (res=0.5), about 30 on CI: the default 60.
     const check = watchErrors(page);
     await start(page);
     const spot = await placeOutpost(page);
@@ -130,7 +130,8 @@ test.describe("八個朝向牆上都有兵", () => {
   // ceo 2026-12-05 (R27-04's shot had none on 4 and 6: too few spearmen for eight, not the picture): each facing's own
   // stand_m (spec section 2) puts the crew on its wall, the diagonals' on their smaller walls. The real pictures.
   test("同一座哨所、牆上 3 名，轉過八個朝向，每個朝向牆上都畫出 3 名", async ({ page }) => {
-    test.setTimeout(120_000);
+    // 36 s on CI (run 47505884266, before res=0.5), 24 on 1 CPU here: twice CI's.
+    test.setTimeout(75_000);
     const check = watchErrors(page);
     await page.goto(`${URL}&art=x3`);
     await page.getByRole("button", { name: "開始" }).tap();
