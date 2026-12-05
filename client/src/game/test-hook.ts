@@ -6,6 +6,7 @@ import {
   checkPlacement,
   type BuildingType,
   type CommandBody,
+  type Resource,
   HeaderField as H,
   NodeField as N,
   type SimEvent,
@@ -235,6 +236,8 @@ export interface GameHook {
    * The pictures a tap may land on, on the screen (CSS px): the buildings drawn from the atlases (id) and the gates' pieces
    * (their opening's map cells as [x, y]); empty without the pictures.
    */
+  /** Our villagers a depot of ours counts for `resource` (its panel's 附近在採的人數, D-066), by id. */
+  depotWorkers(building: number, resource: number): number[];
   pictures(): { buildings: { id: number; x0: number; y0: number; x1: number; y1: number }[]; gates: { cells: [number, number][]; x0: number; y0: number; x1: number; y1: number }[] };
   /** Every town on the map (size 0 small, 1 large): state, holder and militia as last seen (-1 before it is explored). */
   towns(): { id: number; size: number; state: number; owner: number; cx: number; cy: number; radius: number; militia: number; garrison: number; garrisonNeeded: number; revoltTimer: number }[];
@@ -493,6 +496,7 @@ export function gameHook(game: Game): GameHook {
       const p = view.pick(w.x, w.y, HIT_RADIUS_PT / cam.scale);
       return p === null ? null : { kind: p.kind, id: p.id, type: p.type };
     },
+    depotWorkers: (building, resource) => game.depotWorkerIds(building, resource as Resource),
     pictures: () => {
       const cam = game.camera;
       const view = game.view;

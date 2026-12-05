@@ -102,11 +102,34 @@ const MAIN_CITY = 0;
 const LUMBER_CAMP = 2;
 const BARRACKS = 6;
 const TREE = 0;
+/** Resource.Wood (sim/src/protocol.ts). */
+const WOOD = 1;
 const GATHER = 4;
 /** The e2e scenario's squad, ten cells south of the small town (sim/src/core/scenarios.ts E2E). */
 const SQUAD = { x: 26, y: 40 };
 
 const results: Results = { line: {}, steps: [], fails: [], machine: [], errors: [], done: false };
+/** Frames drawn (requestAnimationFrame) and the longest gap between two, since markFrames: whether the screen was drawn at all. */
+let frames = 0;
+let lastFrameAt = 0;
+let longestGap = 0;
+function countFrames(): void {
+  const now = performance.now();
+  if (lastFrameAt > 0) longestGap = Math.max(longestGap, now - lastFrameAt);
+  lastFrameAt = now;
+  frames++;
+  requestAnimationFrame(countFrames);
+}
+let framesMark = 0;
+let markAt = 0;
+function markFrames(): void {
+  framesMark = frames;
+  markAt = performance.now();
+  longestGap = 0;
+}
+function framesNote(): string {
+  return `${Math.round((performance.now() - markAt) / 1000)} 秒裡畫了 ${frames - framesMark} 次，最長隔 ${Math.round(longestGap)} ms，最後一次在 ${Math.round(performance.now() - lastFrameAt)} ms 前`;
+}
 let part = 0;
 let stepNo = 0;
 let planned = 0;
@@ -245,6 +268,52 @@ function tappableUnits(types: readonly number[]): { id: number; x: number; y: nu
 }
 
 /**
+ * The game held (暫停) and still for good: the Worker may send a snapshot or two after 暫停 (its batch on its way), and a
+ * villager walking moved from under the point worked out (Playwright, 3 of 8: 「到時選取 []」). Up to 10 s (CI's slowest
+ * runner: a walker moved off the point after 3 s were not enough, run 47275134331).
+ */
+async function holdStill(): Promise<void> {
+  hook().pause();
+  await frame();
+  await frame();
+  let last = tickNow();
+  let still = 0;
+  const t2 = performance.now();
+  for (; (still < 8 || performance.now() - t2 < 400) && performance.now() - t2 < 10_000; ) {
+    await frame();
+    const now = tickNow();
+    still = hook().header().paused && now === last ? still + 1 : 0;
+    last = now;
+  }
+}
+
+/**
+ * Why our villagers are not tappable here, counted (mobile run 47517516753: 「畫面上沒有點得到的村民」 and nothing more): off the
+ * battlefield, a tap there picking something else (what), by a building's picture, within two cells of a building.
+ */
+function untappable(types: readonly number[]): string {
+  const g = hook();
+  const me = g.me();
+  const why = new Map<string, number>();
+  const add = (k: string) => why.set(k, (why.get(k) ?? 0) + 1);
+  for (const u of g.units().filter((v) => v.owner === me && types.includes(v.type))) {
+    if (!onField(u.sx, u.sy)) {
+      add("不在戰場畫面上");
+      continue;
+    }
+    const p = g.pickIdAt(u.sx, u.sy);
+    if (p === null || p.kind !== "unit" || p.id !== u.id) {
+      add(`那一點是 ${p === null ? "空的" : p.kind === "unit" ? "別的單位" : `${p.kind} ${p.type}`}`);
+      continue;
+    }
+    if (g.pictures().buildings.some((b) => u.sx >= b.x0 - 12 && u.sx <= b.x1 + 12 && u.sy >= b.y0 - 12 && u.sy <= b.y1 + 12)) add("在建築的圖旁");
+    else if (g.buildings().some((b) => u.fx > b.cx - 2 && u.fx < b.cx + b.size + 2 && u.fy > b.cy - 2 && u.fy < b.cy + b.size + 2)) add("離建築不到兩格");
+    else add(u.action === 1 ? "可以點（走著）" : "可以點");
+  }
+  return [...why].map(([k, n]) => `${k} ${n}`).join("、");
+}
+
+/**
  * Our villagers two cells from every building (one walking through his own building is not tapped, D-154): those standing
  * if any (the game is held for the gesture, but one standing is surely where he was), else those walking.
  */
@@ -270,11 +339,25 @@ async function lookAtVillager(): Promise<string | undefined> {
   let away = villagersAway();
   for (const t0 = performance.now(); away.length === 0 && performance.now() - t0 < 20_000; away = villagersAway()) await sleep(200);
   if (away.length === 0) return "20 秒內沒有離建築兩格以上的村民";
+  // Held before choosing (mobile run 47517516753, here 1 run in 3 on 1.5 CPUs): chosen with the game running, the one
+  // aimed at walked back to drop his load while the step was held, and none was left to tap (「離建築不到兩格 2」).
+  await holdStill();
+  away = villagersAway();
+  if (away.length === 0) return "停住後沒有離建築兩格以上的村民";
   const near = (v: { fx: number; fy: number }) => away.filter((w) => Math.hypot(w.fx - v.fx, w.fy - v.fy) <= 4).length;
   away.sort((a, b) => near(b) - near(a) || (home === null ? 0 : Math.hypot(a.fx - home.cx, a.fy - home.cy) - Math.hypot(b.fx - home.cx, b.fy - home.cy)) || a.id - b.id);
   g.select([]);
-  g.centerOn(Math.floor(away[0].fx), Math.floor(away[0].fy), 1);
-  return undefined;
+  // One the screen then has a tappable villager by (mobile run 47517516753: the first, chopping in a wood, had none: the
+  // trees took the taps); the next if not, up to six.
+  const tried: string[] = [];
+  for (const v of away.slice(0, 6)) {
+    g.centerOn(Math.floor(v.fx), Math.floor(v.fy), 1);
+    await frame();
+    await frame();
+    if (tappableUnits([FARMER]).length > 0) return undefined;
+    tried.push(`#${v.id}：${untappable([FARMER])}`);
+  }
+  return `看了 ${tried.length} 名附近都沒有點得到的村民（${tried.join("；")}）`;
 }
 
 /** Of these, the one nearest the middle of the battlefield (off the bars at the top and the panels at the foot). */
@@ -470,22 +553,10 @@ async function runStep(st: Step): Promise<boolean> {
   // Held by the step's own wish, not by the snapshot's paused flag: a step right after another's 繼續 read 「paused」 still on a
   // slow page, held nothing, and the villager aimed at walked off (CI's slowest, run 47275134331; 1.5 CPUs here).
   const freeze = st.freeze !== false && window.__proto?.ready === true;
-  if (freeze) hook().pause();
-  await frame();
-  await frame();
-  // Still for good before working out where to touch: the Worker may send a snapshot or two after 暫停 (its batch on its
-  // way), and a villager walking moved from under the point worked out (Playwright, 3 of 8: 「到時選取 []」).
-  if (freeze) {
-    let last = tickNow();
-    let still = 0;
-    // Up to 10 s (CI's slowest runner: a walker moved off the point after 3 s were not enough, run 47275134331).
-    const t2 = performance.now();
-    for (; (still < 8 || performance.now() - t2 < 400) && performance.now() - t2 < 10_000; ) {
-      await frame();
-      const now = tickNow();
-      still = hook().header().paused && now === last ? still + 1 : 0;
-      last = now;
-    }
+  if (freeze) await holdStill();
+  else {
+    await frame();
+    await frame();
   }
   // What to touch, again for up to 3 s while it is not there (on the app's slow simulator a panel came frames after the
   // selection: 「找不到「訓練村民」」 37 ms after its building was selected, mobile's run 46849086452).
@@ -510,11 +581,21 @@ async function runStep(st: Step): Promise<boolean> {
   if (freeze) hook().resume();
   // The check, again and again: the world's ticks, and seconds at most.
   tick0 = tickNow();
+  markFrames();
   const secs = st.secs ?? 60;
   const t1 = performance.now();
   let beat = t1;
   let note = st.check();
-  while (note !== "" && performance.now() - t1 < secs * 1000 && (st.ticks === null || tickNow() - tick0 < st.ticks) && gpuLostAt === null) {
+  // Its ticks gone by, still 3 frames drawn after before it is judged: the panel's numbers are written as the screen is drawn,
+  // and a starved page went on ticking (the simulation's worker) with no frame for 5 s (1.5 CPUs, 3 pages: 少派 read 2 → 2
+  // with the game's own count already 1, 6 s, 4 frames, the last 5 s before).
+  let framesAtTicks: number | null = null;
+  const ticksGone = (): boolean => {
+    if (st.ticks === null || tickNow() - tick0 < st.ticks) return false;
+    framesAtTicks ??= frames;
+    return frames - framesAtTicks >= 3;
+  };
+  while (note !== "" && performance.now() - t1 < secs * 1000 && !ticksGone() && gpuLostAt === null) {
     await sleep(100);
     note = st.check();
     if (performance.now() - beat >= BEAT_MS) {
@@ -528,8 +609,9 @@ async function runStep(st: Step): Promise<boolean> {
     setLine(null);
     return true;
   }
-  // Out of seconds before its ticks: a machine too slow to tell.
+  // Out of seconds before its ticks, or with the screen not drawn since: a machine too slow to tell.
   if (st.ticks !== null && tickNow() - tick0 < st.ticks) return machine(`${secs} 秒只走了 ${tickNow() - tick0} tick（要 ${st.ticks}）：${note}`, g, got);
+  if (framesAtTicks !== null && frames - framesAtTicks < 3) return machine(`${st.ticks} tick 走完後畫面只畫了 ${frames - framesAtTicks} 次（${framesNote()}）：${note}`, g, got);
   return fail("fail", note, g, got);
 }
 
@@ -711,7 +793,7 @@ function part1(): Step[] {
       gesture: () => {
         const list = tappableUnits([FARMER]);
         const v = middleMost(list);
-        if (v === undefined) return "畫面上沒有點得到的村民";
+        if (v === undefined) return `畫面上沒有點得到的村民（${untappable([FARMER])}）`;
         s.villager = v.id;
         return { how: "tap", x: v.x, y: v.y };
       },
@@ -736,7 +818,7 @@ function part1(): Step[] {
       prepare: () => lookAtVillager(),
       gesture: () => {
         const list = tappableUnits([FARMER]);
-        if (list.length === 0) return "畫面上沒有點得到的村民";
+        if (list.length === 0) return `畫面上沒有點得到的村民（${untappable([FARMER])}）`;
         const v = middleMost(list) ?? list[0];
         // Ours within 120 px of it, well inside the screen (those at its edges the game may count or not).
         const me = g().me();
@@ -902,7 +984,7 @@ function part2(): Step[] {
       },
       gesture: () => {
         const list = tappableUnits([FARMER]);
-        if (list.length === 0) return "畫面上沒有點得到的村民";
+        if (list.length === 0) return `畫面上沒有點得到的村民（${untappable([FARMER])}）`;
         const v = middleMost(list) ?? list[0];
         s.builder = v.id;
         return { how: "tap", x: v.x, y: v.y };
@@ -1005,11 +1087,9 @@ function part2(): Step[] {
     {
       id: "depot-more",
       label: "多派 1 名村民採木",
-      prepare: () => {
-        s.count = numberIn(".sel-info .depot-count");
-        return undefined;
-      },
       gesture: () => {
+        // The count as the game is held, just before the tap (read while it ran, one walking in meanwhile made 4 → 5 → 4).
+        s.count = numberIn(".sel-info .depot-count");
         s.mark = g().sent().length;
         return tapOn(button(/^多派 1 名村民採木$/), "多派 1 名村民採木");
       },
@@ -1028,11 +1108,10 @@ function part2(): Step[] {
     {
       id: "depot-less",
       label: "少派 1 名村民採木",
-      prepare: () => {
-        s.count = numberIn(".sel-info .depot-count");
-        return undefined;
-      },
       gesture: () => {
+        // As 多派: read held (1.5 CPUs, 1 run in 3: 4 → 4, one more counted there before the tap than when read).
+        s.count = numberIn(".sel-info .depot-count");
+        s.here = hook().depotWorkers(s.camp as number, WOOD);
         s.mark = g().sent().length;
         s.farmers = farmersNote();
         return tapOn(button(/^少派 1 名村民採木$/), "少派 1 名村民採木");
@@ -1040,6 +1119,14 @@ function part2(): Step[] {
       check: () => {
         const n = numberIn(".sel-info .depot-count");
         if (n !== null && n < (s.count as number)) return "";
+        // The one taken counted here before and not now, and the count no higher than those counted here since can make it
+        // (1.5 CPUs, 2 runs in 10: 2 → 2, #98 just trained by 自動村民 sent to the camp's trees by the ratio; 3 → 3, one
+        // cutting wood already moved to a tree nearer this camp).
+        const taken = ((hook().sent() as Record<string, unknown>[]).slice(s.mark as number).find((c) => c.auto !== true && Array.isArray(c.u)) as { u: number[] } | undefined)?.u[0];
+        const here = hook().depotWorkers(s.camp as number, WOOD);
+        const before = s.here as number[];
+        const newcomers = here.filter((id) => !before.includes(id));
+        if (n !== null && taken !== undefined && before.includes(taken) && !here.includes(taken) && n <= (s.count as number) - 1 + newcomers.length) return "";
         // What went out (A2: gather or repair elsewhere, and 經濟分配's eco_ratio; release when there is nowhere else), where
         // the one sent is now, and what the page said.
         const all = (hook().sent() as Record<string, unknown>[]).slice(s.mark as number);
@@ -1047,7 +1134,10 @@ function part2(): Step[] {
         const sentU = (all.find((c) => c.auto !== true && Array.isArray(c.u)) as { u: number[] } | undefined)?.u[0];
         const u = sentU === undefined ? undefined : g().units().find((v) => v.id === sentU);
         const said = document.querySelector(".toast")?.textContent ?? "";
-        return `附近在採木的人數 ${String(s.count)} → ${String(n)}；送出 ${orders.length === 0 ? "沒有" : orders.join("、")}；${sentU === undefined ? "" : `#${sentU} 現在 order ${String(u?.order)} 目標 ${String(u?.target)} 在 ${String(u?.cx)},${String(u?.cy)}；`}訊息「${said}」；村民 之前 ${String(s.farmers)} 之後 ${farmersNote()}`;
+        // The panel's own last text, the frames drawn since the tap (it is written as the screen is drawn: 1.5 CPUs, 2 runs in 15,
+        // the hook said 1 and the panel still 2, 4 frames in 6 s), and the page's errors.
+        const shown = (document.querySelector(".sel-info .depot-count") as HTMLElement | null)?.dataset.text ?? "（沒有）";
+        return `附近在採木的人數 ${String(s.count)} → ${String(n)}（面板最後寫的「${shown}」，${framesNote()}，錯誤 ${results.errors.length} ${results.errors.slice(-2).join(" / ").slice(0, 300)}）；這裡數的 之前 ${JSON.stringify(before)} 現在 ${JSON.stringify(here)}；送出 ${orders.length === 0 ? "沒有" : orders.join("、")}；${sentU === undefined ? "" : `#${sentU} 現在 order ${String(u?.order)} 目標 ${String(u?.target)} 在 ${String(u?.cx)},${String(u?.cy)}；`}訊息「${said}」；村民 之前 ${String(s.farmers)} 之後 ${farmersNote()}`;
       },
       ticks: 300,
     },
@@ -1123,13 +1213,16 @@ function part2(): Step[] {
       },
       gesture: () => tapOn(button(/^派 ½ 村民過來：[1-9]/), "派 ½ 村民過來"),
       check: () => {
-        const cmd = sentSince(s.mark as number).find((c) => c.c === "gather" && c.node === s.tree) as { u: number[] } | undefined;
+        // To that tree, or (被圍住的樹, #623: trees all round it, as the app's 642) to one beside it the page chose.
+        const cmd = sentSince(s.mark as number).find((c) => c.c === "gather") as { u: number[]; node: number } | undefined;
         if (cmd === undefined) return "沒有送出 gather";
-        // At that tree or one beside it (within 4 cells: the simulation's own choice when it is crowded), sent by hand.
         const tree = g().nodes().find((n) => n.id === s.tree);
-        const near = new Set(g().nodes().filter((n) => n.kind === TREE && tree !== undefined && Math.hypot(n.cx - tree.cx, n.cy - tree.cy) <= 4).map((n) => n.id));
+        const sentTo = g().nodes().find((n) => n.id === cmd.node);
+        if (cmd.node !== s.tree && (tree === undefined || sentTo === undefined || sentTo.kind !== TREE || Math.hypot(sentTo.cx - tree.cx, sentTo.cy - tree.cy) > 4)) return `送去 node ${cmd.node}，不是那棵樹（${String(s.tree)}）旁邊的樹`;
+        // At it or one beside it (within 4 cells: the simulation's own choice when it is crowded), sent by hand.
+        const near = new Set(g().nodes().filter((n) => n.kind === TREE && sentTo !== undefined && Math.hypot(n.cx - sentTo.cx, n.cy - sentTo.cy) <= 4).map((n) => n.id));
         const them = g().units().filter((u) => cmd.u.includes(u.id));
-        const going = them.filter((u) => u.order === GATHER && (u.target === s.tree || near.has(u.target)) && u.handPicked);
+        const going = them.filter((u) => u.order === GATHER && (u.target === cmd.node || near.has(u.target)) && u.handPicked);
         return going.length === cmd.u.length ? "" : `派了 ${cmd.u.length} 名，在那棵樹附近採的 ${going.length} 名（${them.map((u) => `#${u.id} order ${u.order} 目標 ${u.target}${u.handPicked ? " 親手" : ""}`).join("、")}）`;
       },
       ticks: 300,
@@ -1307,7 +1400,13 @@ function part3(): Step[] {
       id: "group-select",
       label: "點編隊 1：選到這一組",
       gesture: () => tapOn(document.querySelector<HTMLElement>(GROUP_1), "編隊 1"),
-      check: () => (JSON.stringify([...g().selection().units].sort((a, b) => a - b)) === JSON.stringify(s.boxed) ? "" : `選到 ${g().selection().units.length} 名，編隊 1 有 ${(s.boxed as number[]).length} 名`),
+      // The group as it is now: a soldier trained meanwhile joins a group short of its kind (1.5 CPUs, 2 runs in 5: 選到 11 名,
+      // 編隊 1 有 10 名 as saved; the group then had 11).
+      check: () => {
+        const now = [...(g().groups()[0] ?? [])].sort((a, b) => a - b);
+        const sel = [...g().selection().units].sort((a, b) => a - b);
+        return now.length > 0 && JSON.stringify(sel) === JSON.stringify(now) ? "" : `選到 ${sel.length} 名 ${JSON.stringify(sel)}，編隊 1 現在 ${now.length} 名 ${JSON.stringify(now)}（存的時候 ${(s.boxed as number[]).length} 名）`;
+      },
       ticks: null,
       secs: 10,
       needed: true,
@@ -1425,6 +1524,7 @@ export async function runWalk(): Promise<void> {
   }
   window.__walk = results;
   recordMachine();
+  requestAnimationFrame(countFrames);
   part = Number(q.get("walk") ?? "");
   const make = PART_STEPS[part];
   if (!Number.isInteger(part) || make === undefined) {

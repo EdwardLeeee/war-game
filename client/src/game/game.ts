@@ -2046,6 +2046,11 @@ export class Game implements GestureHost {
     return workersAt(this.workers(), this.depots(), building, resource).length;
   }
 
+  /** Which (the test page's 走一遍: whom 少派 took, who came meanwhile). */
+  depotWorkerIds(building: number, resource: Resource): number[] {
+    return workersAt(this.workers(), this.depots(), building, resource).map((w) => w.id);
+  }
+
   /** ＋遠程／＋法師 (D-080): our soldiers on their way to hide in this building, not inside yet. */
   hidingComing(building: number): number {
     const view = this.view;
