@@ -27,6 +27,8 @@
     native: null,
     /** The kept game's tick (繼續上一局's IndexedDB), null: none. */
     saved: null,
+    /** The kept game's sim build (its "build"), null: none. */
+    savedBuild: null,
     /** localStorage's war-game.proto.art, 美術 for the next game (client): null none (3 倍), "off"… */
     art: null,
     /** What the page before did after it went away. */
@@ -86,6 +88,7 @@
         try {
           const get = db.transaction("game", "readonly").objectStore("game").get("last");
           get.onsuccess = () => {
+            d.savedBuild = typeof get.result?.build === "string" ? get.result.build : null;
             resolve(typeof get.result?.tick === "number" ? get.result.tick : null);
             db.close();
           };
@@ -99,6 +102,59 @@
         }
       };
     });
+  /**
+   * The kept game changed by `change` (given it, or null: none; it returns the new one, null to
+   * delete it, or undefined to leave it), without ever creating the database. Resolves to what
+   * was done: "changed", "deleted", "left", or why not.
+   */
+  const changeSave = (change) =>
+    new Promise((resolve) => {
+      let req;
+      try {
+        req = indexedDB.open("war-game-continue");
+      } catch {
+        resolve("no indexedDB");
+        return;
+      }
+      req.onupgradeneeded = () => req.transaction.abort();
+      req.onerror = (e) => {
+        e.preventDefault();
+        resolve("no database");
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        try {
+          const store = db.transaction("game", "readwrite").objectStore("game");
+          const get = store.get("last");
+          get.onsuccess = () => {
+            const next = change(get.result ?? null);
+            if (next === undefined) {
+              resolve("left");
+              db.close();
+              return;
+            }
+            const done = next === null ? store.delete("last") : store.put(next, "last");
+            done.onsuccess = () => {
+              resolve(next === null ? "deleted" : "changed");
+              db.close();
+            };
+            done.onerror = () => {
+              resolve("not written");
+              db.close();
+            };
+          };
+          get.onerror = () => {
+            resolve("not read");
+            db.close();
+          };
+        } catch (e) {
+          resolve(`failed: ${e}`);
+          db.close();
+        }
+      };
+    });
+  /** TestFlight 0.1.0 (4)'s sim build (ceo 2026-12-01): a game kept by it is one the app can no longer go on with. */
+  const OLD_BUILD = "40b95e9b4837";
 
   // The background save (#590's app-away, #596; ceo 2026-11-30): every event of every trip away,
   // each with Date.now() (the simulator shares the Mac's clock with the XCUITest):
@@ -507,11 +563,29 @@
       ["mobile-stable-gestures", "./?test=1&mock=1&stable=gestures", 258],
       // Parts 5 to 8, for a page cut finer (ceo 2026-12-01: smoke.sh runs as many as the page says).
       ...[5, 6, 7, 8].map((k) => [`mobile-stable-buttons-${k}`, `${buttons}&part=${k}`, 290 + 32 * (k - 5)]),
-    ].map(([name, href, top]) => {
+      // The kept game made an older build's (OLD_BUILD), and cleared (ceo 2026-12-01, the list's
+      // item 16: an app updated over a game kept by TestFlight 0.1.0 (4)): on the left, the right
+      // being full.
+      ["mobile-save-old-build", "#save-old", 2, "left"],
+      ["mobile-save-clear", "#save-clear", 34, "left"],
+    ].map(([name, href, top, side]) => {
       const a = document.createElement("a");
       a.id = a.textContent = name;
       a.href = href;
-      a.style.cssText = `position:fixed;right:70px;top:${top}px;z-index:2147483647;font:11px/1.6 monospace;color:#fff;background:rgba(0,0,0,.7);padding:4px 8px`;
+      a.style.cssText = `position:fixed;${side === "left" ? "left" : "right"}:70px;top:${top}px;z-index:2147483647;font:11px/1.6 monospace;color:#fff;background:rgba(0,0,0,.7);padding:4px 8px`;
+      if (name.startsWith("mobile-save-")) {
+        a.addEventListener("click", (e) => {
+          e.preventDefault();
+          const change = name === "mobile-save-clear" ? () => null : (s) => (s === null ? undefined : { ...s, build: OLD_BUILD });
+          void changeSave(change).then((r) => {
+            record(`${name.slice(7)} ${r} ${Date.now()}`);
+            void savedTick().then((t) => {
+              d.saved = t;
+              show();
+            });
+          });
+        });
+      }
       if (name.startsWith("mobile-art-")) {
         a.addEventListener("click", (e) => {
           e.preventDefault();
