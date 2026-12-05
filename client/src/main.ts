@@ -33,6 +33,7 @@ import { BATTLE } from "./lab/lab.ts";
 import { ART_MEASURE_MS, ART_MEASURE_SCENARIO, type ArtCost, type ArtVariant, artVariant } from "./lab/art-measure.ts";
 import { type LoadReport, loadLines, LoadTimes, LoadTimesBox } from "./lab/load-times.ts";
 import type { AstcSample } from "./lab/astc.ts";
+import { FrontClock } from "./front-clock.ts";
 import { canGoOn, continueLabel, failureText, openSaveDb, progressText, type SavedGame, SaveStore, SCREEN_LOST_TEXT, SCREEN_VERSION, screenUsable, UPDATED_TEXT } from "./save/save.ts";
 import { AI_DIFFICULTIES, type AiDifficulty, BUILDING_STRIDE, MAP_MODES, type MapMode, MAX_TICKS, PROTOCOL_VERSION, type ScenarioName, TICKS_PER_SECOND, UNIT_STRIDE } from "./sim.ts";
 import { createStage, gpu, gpuLimits, hasAstc } from "./stage.ts";
@@ -73,6 +74,8 @@ export interface ProtoHook {
   loadTimes: () => LoadReport | null;
   /** 新手教學 (R25): where the tutorial is, or null when none runs. */
   tutorial: () => TutorState | null;
+  /** Waits that ran over their limit and were let go (the save's writes, save.ts): what, the last 10, for the tests and 走一遍's line. */
+  slow: string[];
 }
 
 /** What the last save for 繼續上一局 cost (ms): export_log's round trip (the Worker's work), and on the page's main thread building it and IndexedDB's put. */
@@ -127,7 +130,8 @@ const logs = new LogCollector(openIndexedDb(), logsUrlFor(params.test, params.lo
 void logs.flush();
 
 /** 繼續上一局 (D-083): the game being played, kept on this phone (one, the last). */
-const saveStore = new SaveStore(openSaveDb());
+// A write not answered in time (save.ts SAVE_WAIT_MS): noted for the tests and 走一遍's line (hook.slow).
+const saveStore = new SaveStore(openSaveDb(), { onLate: (what, ms) => slowNote(`${what === "clear" ? "清掉存檔" : "存檔"} ${ms / 1000} 秒沒回`) });
 
 /**
  * 開一局要等多久 (D-091): every start measured, from the tap to the first frame with the
@@ -145,7 +149,13 @@ if (import.meta.env.PROD && __ART_TAG__ !== null && "serviceWorker" in navigator
   navigator.serviceWorker.register(`sw.js?tag=${encodeURIComponent(__ART_TAG__)}`).catch((err: unknown) => console.warn(`service worker: ${String(err)}`));
 }
 
-const hook: ProtoHook = { commit: __COMMIT__, screen: "start", ready: false, recordCode: code, logs: () => logs.list(), simBuild: __SIM_BUILD__, saved: () => saveStore.load(), lastSave: null, saves: 0, loadTimes: () => loadTimes.report, tutorial: () => tutor?.state() ?? null };
+const hook: ProtoHook = { commit: __COMMIT__, screen: "start", ready: false, recordCode: code, logs: () => logs.list(), simBuild: __SIM_BUILD__, saved: () => saveStore.load(), lastSave: null, saves: 0, loadTimes: () => loadTimes.report, tutorial: () => tutor?.state() ?? null, slow: [] };
+/** A wait let go (hook.slow): kept for the tests and 走一遍's line, and on the console. */
+function slowNote(note: string): void {
+  hook.slow.push(note);
+  if (hook.slow.length > 10) hook.slow.shift();
+  console.warn(note);
+}
 if (params.test) window.__proto = hook;
 
 let app: Application | null = null;
@@ -446,7 +456,7 @@ function forgetGame(g: Game, why: "end" | "restart"): Promise<void> {
   // 新手教學 and 量測: the game kept before them stays kept (R25; ceo 2026-11-24: a 量測 game that ends clears nothing).
   if (isSideGame(g)) return k.job;
   return keepGame(g, why).then(() => {
-    k.job = k.job.then(() => saveStore.clear());
+    k.job = k.job.then(() => saveStore.clear()).then(() => undefined);
     return k.job;
   });
 }
@@ -593,6 +603,7 @@ async function newGame(scenario: ScenarioName = "standard", measure = false, var
   if (load.stopped) return port.terminate?.();
   load.stage = "map";
   loadingShow();
+  const watch = mapWatch(load);
   const g = new Game(app, port, $("hud"), {
     seed: params.seed ?? newSeed(),
     scenario,
@@ -632,11 +643,20 @@ async function newGame(scenario: ScenarioName = "standard", measure = false, var
   // 新手教學 (R25): 自動村民 paused before the first snapshot (core 2026-11-15: they would eat the food 5 spearmen need).
   if (tutorial) g.autoArmy.villagersPaused = true;
   g.start();
+  watch.on("模擬回第一個畫面");
   await g.whenReady();
   // The battlefield drawn once behind the start screen, then shown (not a black screen while its pictures go up).
+  watch.on("第一個畫面畫出來");
   await firstFrame();
-  if (game !== g || load.stopped) return;
-  if (takesSave) await saveStore.clear();
+  if (game !== g || load.stopped) return watch.done();
+  // The old save cleared before the game shows, waited for at most CLEAR_WAIT_MS (save.ts: a store that does not answer
+  // must not keep the game from starting; 重試 would wait on it again). A late one stays queued, before the new game's
+  // first save. Its cost: a store that never answers keeps the old game for 繼續上一局.
+  if (takesSave) {
+    watch.on("清掉上一局的存檔");
+    await saveStore.clear();
+  }
+  watch.done();
   if (game !== g || load.stopped) return;
   loadingDone();
   $("start").hidden = true;
@@ -681,6 +701,41 @@ interface Loading {
 }
 let loading: Loading | null = null;
 const LOADING_TEXT: Record<Loading["stage"], string> = { art: "載入中：下載圖片", ground: "載入中：準備地面", map: "載入中：準備地圖" };
+/**
+ * 準備地圖 (ceo 2026-12-06): the new game's simulation answering and its first frame, at most this long; then 載入失敗
+ * saying what it was waiting for, with 重試 and 回開局畫面. mobile's run 47544758558 (the app's simulator, after
+ * bg-trips' trips to the background): 開始's click came, the card stayed on 準備地圖 for 60 s; the app opened again, the
+ * same start took 4.6 s. Its two waits with no end of their own: the Worker's first snapshot and the old save's clearing
+ * (which of them, not verified). 35 s, about twice the slowest start measured: mobile's 54 starts of 走一遍 on the app's
+ * simulator (12/04–12/06, 7 GB machines) took 15.6 s at most from the tap (median 6.6 s), the main test's 22 starts
+ * 16.5 s at most to 開局提示; here 準備地圖 alone took 8.4 s at most (1.5 CPUs, two at once, both browsers).
+ */
+const MAP_LIMIT_MS = 35_000;
+
+/** How often 準備地圖's limit is looked at (ms); a step counts this twice at most (FrontClock). */
+const MAP_WATCH_STEP_MS = 500;
+
+/**
+ * 準備地圖's limit (MAP_LIMIT_MS) for this load, counted while the page is in front (front-clock.ts: hidden, its frames
+ * and its load stop; that is no load stuck): `on` says what it waits for now, `done` once it waits no more.
+ */
+function mapWatch(load: Loading): { on: (what: string) => void; done: () => void } {
+  let what = "";
+  const clock = new FrontClock(performance.now(), 2 * MAP_WATCH_STEP_MS);
+  const timer = window.setInterval(() => {
+    if (loading !== load || load.stopped) return window.clearInterval(timer);
+    if (clock.step(performance.now(), document.visibilityState === "visible") < MAP_LIMIT_MS) return;
+    window.clearInterval(timer);
+    loadFailed(new Error(`準備地圖超過 ${MAP_LIMIT_MS / 1000} 秒，在等${what}`));
+  }, MAP_WATCH_STEP_MS);
+  return {
+    on: (w) => {
+      what = w;
+    },
+    done: () => window.clearInterval(timer),
+  };
+}
+
 /** Under 下載圖片 (ceo 2026-11-18): why the first game is slower. */
 const FIRST_DOWNLOAD_NOTE = "第一次要下載圖片，之後就不用了";
 loadTimes.onStep = () => {

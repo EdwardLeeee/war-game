@@ -9,7 +9,7 @@ import { GroupAlarms } from "../src/game/alarm.ts";
 import { ArmyBook } from "../src/game/army.ts";
 import { Charges } from "../src/game/follow.ts";
 import { nextSeq } from "../src/game/game.ts";
-import { canGoOn, continueLabel, failureText, MemorySaveBackend, minuteOf, progressText, SAVE_EVERY_TICKS, type SavedGame, SaveStore, SCREEN_VERSION, screenUsable, UPDATED_TEXT } from "../src/save/save.ts";
+import { CLEAR_WAIT_MS, canGoOn, continueLabel, failureText, MemorySaveBackend, minuteOf, progressText, SAVE_EVERY_TICKS, SAVE_WAIT_MS, type SavedGame, type SaveBackend, SaveStore, SCREEN_VERSION, screenUsable, UPDATED_TEXT } from "../src/save/save.ts";
 import { CELL, UnitType } from "../src/sim.ts";
 import { simBuild } from "../scripts/sim-build.ts";
 import { CallSlots } from "../src/game/call-slots.ts";
@@ -121,6 +121,61 @@ test("手機上只存一局：存、讀回、清掉；讀回來的東西不像�
   assert.equal(await failing.load(), null);
   assert.equal(await failing.save(saved()), false);
   await failing.clear();
+});
+
+test("存檔不回（IndexedDB 卡住）：呼叫的人最多等一下就往下走；同時只寫一筆、只留最後一筆在等，新的蓋掉舊的；回了之後寫最後那筆", async () => {
+  assert.equal(SAVE_WAIT_MS, 5000);
+  assert.equal(CLEAR_WAIT_MS, 3000);
+  // A backend that answers only when told to.
+  const puts: number[] = [];
+  let clears = 0;
+  let answer: (() => void)[] = [];
+  const kept = new MemorySaveBackend();
+  const stuck: SaveBackend = {
+    get: () => kept.get(),
+    put: (s) => {
+      puts.push(s.tick);
+      return new Promise<void>((resolve) => answer.push(() => void kept.put(s).then(resolve)));
+    },
+    clear: () => {
+      clears++;
+      return new Promise<void>((resolve) => answer.push(() => void kept.clear().then(resolve)));
+    },
+  };
+  const late: string[] = [];
+  const store = new SaveStore(Promise.resolve(stuck), { saveWaitMs: 30, clearWaitMs: 20, onLate: (what, ms) => late.push(`${what} ${ms}`) });
+  // The old save cleared as a game starts: not answered, the caller goes on.
+  assert.equal(await store.clear(), "late");
+  assert.deepEqual(late, ["clear 20"]);
+  // Saves meanwhile: none is written while the clear is under way, and only the last one waits.
+  const a = store.save(saved({ tick: 1000 }));
+  const b = store.save(saved({ tick: 2000 }));
+  const c = store.save(saved({ tick: 3000 }));
+  assert.equal(await a, false, "replaced");
+  assert.equal(await b, false, "replaced");
+  assert.equal(await c, false, "late");
+  assert.deepEqual(puts, [], "nothing written while the clear is under way");
+  assert.equal(clears, 1);
+  assert.deepEqual(late, ["clear 20", "save 30"]);
+  // The store answers: the clear ends, then the last save is written, and only it.
+  for (const f of answer.splice(0)) f();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(puts, [3000]);
+  for (const f of answer.splice(0)) f();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal((await store.load())?.tick, 3000);
+  // Answering again: a save is written in time, as before.
+  answer = [];
+  const d = store.save(saved({ tick: 4000 }));
+  await new Promise((r) => setTimeout(r, 0));
+  for (const f of answer.splice(0)) f();
+  assert.equal(await d, true);
+  assert.equal((await store.load())?.tick, 4000);
+  const e = store.clear();
+  await new Promise((r) => setTimeout(r, 0));
+  for (const f of answer.splice(0)) f();
+  assert.equal(await e, "written");
+  assert.equal(await store.load(), null);
 });
 
 test("開局畫面和快轉的字；能不能接著打看模擬（protocol 和 build）；畫面狀態格式不同時照樣接著打", () => {
