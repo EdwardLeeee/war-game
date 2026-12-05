@@ -55,8 +55,12 @@ async function perform(page: Page, n: Next): Promise<void> {
       if (i < (n.times ?? 1) - 1) await page.waitForTimeout(n.gap ?? 150);
     }
   } else if (how === "double") {
-    // Two quick taps (the system's doubleTap: 66 and 50 ms held, 50 ms apart, mobile's run 46594834052).
-    await fingers(page, [[[0, "pointerdown", n.x, n.y], [60, "pointerup", n.x, n.y], [50, "pointerdown", n.x, n.y], [50, "pointerup", n.x, n.y]]]);
+    // Two quick taps, in one task (no timers: on a busy page they ran seconds late and the second tap came 3.8 s after the
+    // first, two single taps; a finger's events carry their own times): as e2e/touch.ts doubleTap.
+    await page.evaluate(([x, y]) => {
+      const el = document.elementFromPoint(x, y) ?? document.body;
+      for (const type of ["pointerdown", "pointerup", "pointerdown", "pointerup"]) el.dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType: "touch", isPrimary: true, clientX: x, clientY: y, button: 0, buttons: type === "pointerup" ? 0 : 1, bubbles: true, cancelable: true, composed: true }));
+    }, [n.x, n.y] as const);
   } else if (how === "long") {
     await fingers(page, [[[0, "pointerdown", n.x, n.y], [n.hold ?? 600, "pointerup", n.x, n.y]]]);
   } else if (how === "drag") {

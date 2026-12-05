@@ -223,7 +223,9 @@ function describe(e: Element | null): string {
 function tappableUnits(types: readonly number[]): { id: number; x: number; y: number }[] {
   const g = hook();
   const me = g.me();
-  return g
+  // Standing still (gathering, building, idle: not walking, action Move 1) if any, as a finger aims at one that stays put;
+  // else walking ones (the game is held for the gesture; early on every villager may be on his way).
+  const list = g
     .units()
     .filter((u) => u.owner === me && types.includes(u.type) && onField(u.sx, u.sy))
     .filter((u) => {
@@ -237,17 +239,24 @@ function tappableUnits(types: readonly number[]): { id: number; x: number; y: nu
       const me = g.units().find((v) => v.id === u.id);
       return me !== undefined && !g.buildings().some((b) => me.fx > b.cx - 2 && me.fx < b.cx + b.size + 2 && me.fy > b.cy - 2 && me.fy < b.cy + b.size + 2);
     })
-    .map((u) => ({ id: u.id, x: round(u.sx), y: round(u.sy) }));
+    .map((u) => ({ id: u.id, x: round(u.sx), y: round(u.sy), walking: u.action === 1 }));
+  const standing = list.filter((u) => !u.walking);
+  return (standing.length > 0 ? standing : list).map(({ id, x, y }) => ({ id, x, y }));
 }
 
-/** Our villagers two cells from every building (one walking through his own building is not tapped, D-154). */
+/**
+ * Our villagers two cells from every building (one walking through his own building is not tapped, D-154): those standing
+ * if any (the game is held for the gesture, but one standing is surely where he was), else those walking.
+ */
 function villagersAway(): { id: number; fx: number; fy: number }[] {
   const g = hook();
   const me = g.me();
-  return g
+  const away = g
     .units()
     .filter((u) => u.owner === me && u.type === FARMER)
     .filter((u) => !g.buildings().some((b) => u.fx > b.cx - 2 && u.fx < b.cx + b.size + 2 && u.fy > b.cy - 2 && u.fy < b.cy + b.size + 2));
+  const standing = away.filter((u) => u.action !== 1);
+  return standing.length > 0 ? standing : away;
 }
 
 /**
@@ -313,6 +322,18 @@ function ownBuilding(type: number): { id: number; cx: number; cy: number; size: 
 /** The player's own orders sent after the first `from` (the interface's are marked auto). */
 function sentSince(from: number): Record<string, unknown>[] {
   return (hook().sent() as Record<string, unknown>[]).slice(from).filter((c) => c.auto !== true);
+}
+/** Our villagers by what they do (a note): node kind or 田 when gathering (* by hand), else their order; ids. */
+function farmersNote(): string {
+  const g = hook();
+  const me = g.me();
+  const kind = new Map(g.nodes().map((n) => [n.id, n.kind]));
+  const by = new Map<string, string[]>();
+  for (const u of g.units().filter((v) => v.owner === me && v.type === FARMER)) {
+    const k = u.order === GATHER ? (kind.has(u.target) ? `採${String(kind.get(u.target))}` : "田") : `order${String(u.order)}`;
+    by.set(k, [...(by.get(k) ?? []), `${String(u.id)}${u.handPicked ? "*" : ""}`]);
+  }
+  return [...by.entries()].map(([k, ids]) => `${k}:${ids.join(",")}`).join(" ");
 }
 /** Selects our building `id` with a tap (prepare: the camera on it, nothing selected), or why not. */
 function tapBuilding(id: number, what: string): Gesture | string {
@@ -446,8 +467,9 @@ async function runStep(st: Step): Promise<boolean> {
   waiting = st.label;
   const why = st.prepare === undefined ? undefined : await st.prepare();
   if (typeof why === "string") return fail("page", `準備不到：${why}`, null, []);
-  const playing = window.__proto?.ready === true && !hook().header().paused;
-  const freeze = st.freeze !== false && playing;
+  // Held by the step's own wish, not by the snapshot's paused flag: a step right after another's 繼續 read 「paused」 still on a
+  // slow page, held nothing, and the villager aimed at walked off (CI's slowest, run 47275134331; 1.5 CPUs here).
+  const freeze = st.freeze !== false && window.__proto?.ready === true;
   if (freeze) hook().pause();
   await frame();
   await frame();
@@ -456,7 +478,9 @@ async function runStep(st: Step): Promise<boolean> {
   if (freeze) {
     let last = tickNow();
     let still = 0;
-    for (const t2 = performance.now(); still < 5 && performance.now() - t2 < 3000; ) {
+    // Up to 10 s (CI's slowest runner: a walker moved off the point after 3 s were not enough, run 47275134331).
+    const t2 = performance.now();
+    for (; (still < 8 || performance.now() - t2 < 400) && performance.now() - t2 < 10_000; ) {
       await frame();
       const now = tickNow();
       still = hook().header().paused && now === last ? still + 1 : 0;
@@ -713,20 +737,21 @@ function part1(): Step[] {
       gesture: () => {
         const list = tappableUnits([FARMER]);
         if (list.length === 0) return "畫面上沒有點得到的村民";
-        // Every farmer of ours on the screen (where its feet are), as the game picks them.
+        const v = middleMost(list) ?? list[0];
+        // Ours within 120 px of it, well inside the screen (those at its edges the game may count or not).
         const me = g().me();
         s.farmers = g()
           .units()
-          .filter((u) => u.owner === me && u.type === FARMER && u.sx >= 0 && u.sx <= innerWidth && u.sy >= 0 && u.sy <= innerHeight)
+          .filter((u) => u.owner === me && u.type === FARMER && Math.hypot(u.sx - v.x, u.sy - v.y) <= 120 && u.sx >= 80 && u.sx <= innerWidth - 80 && u.sy >= 60 && u.sy <= innerHeight - 60)
           .map((u) => u.id);
-        const v = middleMost(list) ?? list[0];
+        s.tapped = v.id;
         return { how: "double", x: v.x, y: v.y };
       },
       check: () => {
         const sel = g().selection().units;
         const want = s.farmers as number[];
         const types = new Set(sel.map((id) => g().units().find((u) => u.id === id)?.type));
-        return sel.length >= 1 && types.size === 1 && types.has(FARMER) && want.every((id) => sel.includes(id)) ? "" : `選到 ${sel.length} 名（畫面上的村民 ${want.length} 名）`;
+        return sel.includes(s.tapped as number) && types.size === 1 && types.has(FARMER) && want.every((id) => sel.includes(id)) ? "" : `選到 ${sel.length} 名（點的那名和旁邊的村民 ${want.length} 名：${JSON.stringify(want)}；選到 ${JSON.stringify(sel)}）`;
       },
       ticks: null,
       secs: 10,
@@ -984,10 +1009,19 @@ function part2(): Step[] {
         s.count = numberIn(".sel-info .depot-count");
         return undefined;
       },
-      gesture: () => tapOn(button(/^多派 1 名村民採木$/), "多派 1 名村民採木"),
+      gesture: () => {
+        s.mark = g().sent().length;
+        return tapOn(button(/^多派 1 名村民採木$/), "多派 1 名村民採木");
+      },
       check: () => {
         const n = numberIn(".sel-info .depot-count");
-        return n !== null && n > (s.count as number) ? "" : `附近在採木的人數 ${String(s.count)} → ${String(n)}`;
+        // And the one sent at work there in the simulation (his order arrived): else the next step began before it, and
+        // his gather landing during 少派 put the count back (1 → 1; 1.5 CPUs, 1 run in 15, 2026-12-05).
+        const cmd = sentSince(s.mark as number).find((c) => c.c === "gather" || c.c === "repair") as { u: number[]; node?: number; building?: number } | undefined;
+        const u = cmd === undefined ? undefined : g().units().find((v) => v.id === cmd.u[0]);
+        const there = cmd !== undefined && u !== undefined && u.order === GATHER && u.target === (cmd.node ?? cmd.building);
+        if (n !== null && n > (s.count as number) && there) return "";
+        return `附近在採木的人數 ${String(s.count)} → ${String(n)}；${cmd === undefined ? "沒有送出 gather" : `#${String(cmd.u[0])} 現在 order ${String(u?.order)} 目標 ${String(u?.target)}（送去 ${String(cmd.node ?? cmd.building)}）`}`;
       },
       ticks: 900,
     },
@@ -1000,15 +1034,20 @@ function part2(): Step[] {
       },
       gesture: () => {
         s.mark = g().sent().length;
+        s.farmers = farmersNote();
         return tapOn(button(/^少派 1 名村民採木$/), "少派 1 名村民採木");
       },
       check: () => {
         const n = numberIn(".sel-info .depot-count");
         if (n !== null && n < (s.count as number)) return "";
-        // Where the one let go went (back to 經濟分配: the ratio may send him to the same trees).
-        const cmd = sentSince(s.mark as number).find((c) => c.c === "release") as { u: number[] } | undefined;
-        const u = cmd === undefined ? undefined : g().units().find((v) => v.id === cmd.u[0]);
-        return `附近在採木的人數 ${String(s.count)} → ${String(n)}（${cmd === undefined ? "沒有送出 release" : `release #${cmd.u[0]}，之後 order ${String(u?.order)} 目標 ${String(u?.target)}`}）`;
+        // What went out (A2: gather or repair elsewhere, and 經濟分配's eco_ratio; release when there is nowhere else), where
+        // the one sent is now, and what the page said.
+        const all = (hook().sent() as Record<string, unknown>[]).slice(s.mark as number);
+        const orders = all.map((c) => `${String(c.c)}${c.auto === true ? "(auto)" : ""}${c.u === undefined ? "" : ` u${JSON.stringify(c.u)}`}${c.node === undefined ? "" : ` node ${String(c.node)}`}${c.building === undefined ? "" : ` building ${String(c.building)}`}${c.ratio === undefined ? "" : ` ratio ${JSON.stringify(c.ratio)}`}`);
+        const sentU = (all.find((c) => c.auto !== true && Array.isArray(c.u)) as { u: number[] } | undefined)?.u[0];
+        const u = sentU === undefined ? undefined : g().units().find((v) => v.id === sentU);
+        const said = document.querySelector(".toast")?.textContent ?? "";
+        return `附近在採木的人數 ${String(s.count)} → ${String(n)}；送出 ${orders.length === 0 ? "沒有" : orders.join("、")}；${sentU === undefined ? "" : `#${sentU} 現在 order ${String(u?.order)} 目標 ${String(u?.target)} 在 ${String(u?.cx)},${String(u?.cy)}；`}訊息「${said}」；村民 之前 ${String(s.farmers)} 之後 ${farmersNote()}`;
       },
       ticks: 300,
     },
