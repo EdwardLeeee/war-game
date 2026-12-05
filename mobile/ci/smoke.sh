@@ -275,6 +275,9 @@ relieve() { # relieve <what comes next>: restart_sim when 1 GB or more is in swa
     fi
 }
 restart_sim "the old save and 按鈕不動"
+# LOOP (temporary branch only, client 2026-12-06): bg-trips then 走一遍 part 1, 4 rounds; all else skipped.
+loop=4
+short=1
 
 # The old build's save (testOldBuildSave, the release list's item 16) on its own, after the restart
 # (2026-12-05): in the main test's run it came right after testFreshInstallPlaySaveContinue, and its
@@ -525,6 +528,36 @@ quiet_sim() {
     echo "SMOKE the simulator's widget and background services: ${n} of ${tried} removed ($(wc -l <"${out}/launchctl.txt" | tr -d ' ') in launchctl's list); $(mem)" | tee -a "${out}/restarts.txt"
     [ "${n}" -gt 0 ] || echo "::warning::the simulator's widget and background services were not removed: the background save runs with them"
 }
+short=0
+for i in $(seq 1 "${loop}"); do
+    relieve "bg-trips round ${i}"
+    [ "${short}" = 1 ] && { echo "SMOKE round ${i}: the runner short of memory, stopped"; break; }
+    quiet_sim
+    code=0
+    watchdog "bg-trips-${i}" testBackgroundTrips 300 'SMOKE +[0-9.]+s done( *$|, [0-9]+ finding)' &
+    dog=$!
+    run "bg-trips-${i}" testBackgroundTrips || code=$?
+    kill "${dog}" >/dev/null 2>&1 || true
+    wait "${dog}" 2>/dev/null || true
+    echo "SMOKE round ${i} bg-trips: exit ${code}" | tee -a "${out}/rounds.txt"
+    xcrun simctl terminate "${udid}" com.edwardleeee.wargame >/dev/null 2>&1 || true
+    xcrun simctl terminate "${udid}" com.edwardleeee.wargame.smoketests.xctrunner >/dev/null 2>&1 || true
+    relieve "走一遍 part 1 round ${i}"
+    [ "${short}" = 1 ] && { echo "SMOKE round ${i}: the runner short of memory, stopped"; break; }
+    code=0
+    pline=walk
+    stable_run "walk-1-round${i}" mobile-walk-1 1 1 walk || code=$?
+    ms=$(grep -oE 'walk-detail \{"step":2,"id":"start".*' "${out}/walk-1-round${i}.txt" | grep -oE '"ms":[0-9]+' | head -n 1)
+    stuck=$(grep -m 1 -oE 'FAILED: .*' "${out}/walk-1-round${i}.txt")
+    card=$(grep -oE "label: '(載入|準備|在等)[^']*'" "${out}/walk-1-round${i}.log" | sort -u | tr '\n' ' ')
+    # client 2026-12-06: the walk line's "slow" field each round ([] when nothing was slow).
+    slow=$(grep -oE '"slow":\[[^]]*\]' "${out}/walk-1-round${i}.txt" | tail -n 1)
+    [ -n "${slow}" ] || slow=$(grep -oE '"slow":\[[^]]*\]' "${out}/walk-1-round${i}.log" | tail -n 1)
+    echo "SMOKE round ${i} walk-1: exit ${code}; 開始 ${ms:-no detail}; slow ${slow:-not in the line}; ${stuck:-no FAILED line}; card: ${card:-none}" | tee -a "${out}/rounds.txt"
+    [ "${code}" -ne 0 ] && status=1
+done
+cat "${out}/rounds.txt"
+exit "${status}"
 code=0
 [ "${short}" = 0 ] && relieve "bg-trips"
 if [ "${short}" = 0 ]; then
