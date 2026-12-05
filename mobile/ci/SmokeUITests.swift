@@ -221,8 +221,11 @@ final class SmokeUITests: XCTestCase {
     /// points), and how. how: "tap" (none given: the same), `times` taps `gap` ms apart; "double",
     /// the system's double tap; "long", held `hold` ms (600); "drag" from x,y to x2,y2, held `hold`
     /// ms first (0; over 350 is the game's 框選), moving for `ms` (300), held `end` ms at the end (0);
-    /// "pinch", two fingers to `scale` (over 1 apart, under 1 together) in `ms` (500), at the web
-    /// view's centre (XCUITest pinches an element, not a point: x,y are not used).
+    /// "pinch", two fingers to `scale` (over 1 apart, under 1 together) in `ms` (500), on the page's
+    /// element whose accessible name is `el` (client 2026-12-01: a clear box over the battlefield, so
+    /// both fingers land on it, not on the HUD or the minimap: the web view's pinch began at
+    /// (59,374) and (873,56)), else the whole web view; XCUITest pinches an element, not a point,
+    /// so x,y are not used.
     private struct Next {
         let id: String
         let x: Double, y: Double
@@ -232,6 +235,7 @@ final class SmokeUITests: XCTestCase {
         let hold: Int, ms: Int, end: Int
         let x2: Double, y2: Double
         let scale: Double
+        let el: String?
     }
 
     private func stable(_ label: String) -> Stable? {
@@ -246,7 +250,7 @@ final class SmokeUITests: XCTestCase {
                         gap: Int(num(n["gap"]) ?? 150), seq: num(n["seq"]).map { Int($0) }, how: how,
                         hold: Int(num(n["hold"]) ?? (how == "long" ? 600 : 0)), ms: Int(num(n["ms"]) ?? (how == "pinch" ? 500 : 300)),
                         end: Int(num(n["end"]) ?? 0), x2: num(n["x2"]) ?? x, y2: num(n["y2"]) ?? y,
-                        scale: num(n["scale"]) ?? 1)
+                        scale: num(n["scale"]) ?? 1, el: n["el"] as? String)
         }
         return Stable(step: Int(num(o["step"]) ?? -1), total: Int(num(o["total"]) ?? -1),
                       done: o["done"] as? Bool ?? false, ok: o["ok"] as? Bool ?? false,
@@ -278,8 +282,20 @@ final class SmokeUITests: XCTestCase {
             let secs = max(Double(n.ms) / 1000, 0.1)
             var v = (n.scale - 1) / secs
             if abs(v) < 0.2 { v = n.scale < 1 ? -0.2 : 0.2 }
-            app.webViews.firstMatch.pinch(withScale: CGFloat(n.scale), velocity: CGFloat(v))
-            return String(format: "pinch to %.2f", n.scale)
+            let web = app.webViews.firstMatch
+            var target = web
+            var on = "the web view"
+            if let el = n.el, !el.isEmpty {
+                let e = web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", el)).firstMatch
+                if e.waitForExistence(timeout: 5) {
+                    target = e
+                    on = "\(el) at \(Int(e.frame.minX)),\(Int(e.frame.minY)) \(Int(e.frame.width))×\(Int(e.frame.height))"
+                } else {
+                    on = "the web view (no \(el) found)"
+                }
+            }
+            target.pinch(withScale: CGFloat(n.scale), velocity: CGFloat(v))
+            return String(format: "pinch to %.2f on %@", n.scale, on)
         default:
             return nil
         }
@@ -292,10 +308,16 @@ final class SmokeUITests: XCTestCase {
     /// at 446.19,189.5 on the page, 446,189 here). Fails when the page ends not ok: a box moved more
     /// than 1 px, a tap landed elsewhere, or a button did the wrong thing. STABLE_REQUIRED (smoke.sh:
     /// the build has the client's module) makes a page without the line a failure.
+    /// STABLE_LINE "walk" (ceo 2026-12-01): client's 走一遍 page (?test=1&walk=k, the real game in
+    /// parts) instead, its lines walk and walk-detail, the same rules; the game may make it wait
+    /// (a unit training, a siege): a line that changes keeps it going (WalkWait below).
     func testStableButtons() throws {
         t0 = Date()
         let env = ProcessInfo.processInfo.environment
         let required = env["STABLE_REQUIRED"] == "1"
+        let lineName = env["STABLE_LINE"] ?? "stable-buttons"
+        let detailName = lineName == "stable-buttons" ? "stable-detail" : "\(lineName)-detail"
+        let walk = lineName != "stable-buttons"
         // mobile-stable-fake: mobile-diag.js's stand-in, checking this side alone (smoke.sh).
         let which = env["STABLE_LINK"] ?? "mobile-stable-buttons"
         // The part smoke.sh asked for (mobile-stable-buttons-k), none: the whole page.
@@ -305,30 +327,33 @@ final class SmokeUITests: XCTestCase {
         if !waitLong(link, timeout: 180) { throw stop("no \(which) link on the start screen") }
         link.tap()
         log("opened \(which)")
-        let line = first(.staticText, "label BEGINSWITH %@", "stable-buttons ")
+        let line = first(.staticText, "label BEGINSWITH %@", "\(lineName) ")
         // In 30 s pieces with a line each: smoke.sh's watchdog stops a test after 120 s without a
         // SMOKE line (run 46427408923 attempt 3: stopped while waiting here on a page without the line).
         var found = false
         for k in 1 ... 4 where !found {
             found = line.waitForExistence(timeout: 30)
-            if !found { log("STABLE no stable-buttons line yet after \(k * 30) s") }
+            if !found { log("STABLE no \(lineName) line yet after \(k * 30) s") }
         }
         if !found {
             shot("stable-no-line")
-            if required { throw stop("the page shows no stable-buttons line") }
-            log("STABLE skipped: no stable-buttons line (this build has no client/src/lab/stable-buttons.ts)")
+            if required { throw stop("the page shows no \(lineName) line") }
+            log("STABLE skipped: no \(lineName) line (this build has not the client's page)")
             return
         }
         // The page's whole account, written at the end of each step (client, 2026-11-27): which boxes
         // moved and by how much, where each tap landed, whether the reaction was right.
-        let detail = first(.staticText, "label BEGINSWITH %@", "stable-detail ")
+        let detail = first(.staticText, "label BEGINSWITH %@", "\(detailName) ")
         // With both lines' lengths (ceo 2026-11-30): does the text XCUITest reads each step grow, and
         // the taps slow with it (run 46116501545: slow taps after step 100)?
         let readDetail = { (when: String, line: String) in
             let d = detail.exists ? detail.label : ""
-            self.log("STABLE size \(when): stable-buttons \(line.count) chars, stable-detail \(d.count) chars")
+            self.log("STABLE size \(when): \(lineName) \(line.count) chars, \(detailName) \(d.count) chars")
             if !d.isEmpty { self.log("STABLE detail \(when): \(d)") }
         }
+        // WalkWait: on 走一遍, the line's last text and when a wait was last logged.
+        var lastLabel = ""
+        var waitLogged = Date.distantPast
         let skipped = Quiescence.skip()
         log("STABLE taps without waiting for the app to go quiet: \(skipped.isEmpty ? "not available, taps wait" : skipped.joined(separator: ", "))")
         let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
@@ -342,7 +367,7 @@ final class SmokeUITests: XCTestCase {
         let end = Date().addingTimeInterval(3000)
         while Date() < end {
             let label = line.label
-            guard let s = stable(label) else { throw stop("unreadable stable-buttons line: \(label)") }
+            guard let s = stable(label) else { throw stop("unreadable \(lineName) line: \(label)") }
             // A part asked for: the page must run that part, as its first line that asks for a tap
             // (or ends) says. Not its very first line: the page writes one (part 0) as it loads,
             // before it reads ?part= (run 46479702064: every part failed on it). A page without
@@ -363,7 +388,7 @@ final class SmokeUITests: XCTestCase {
                 _ = diagLine("STABLE end")
                 log("STABLE \(label)")
                 shot("stable-done")
-                if !s.ok { XCTFail("按鈕不動: \(label)") }
+                if !s.ok { XCTFail("\(walk ? "走一遍" : "按鈕不動"): \(label)") }
                 return
             }
             if s.step != seenStep {
@@ -394,6 +419,18 @@ final class SmokeUITests: XCTestCase {
                            Int(n.x), Int(n.y), n.times, Date().timeIntervalSince(t)))
                 tapped = ask
                 since = Date()
+            } else if walk && label != lastLabel {
+                // WalkWait: the game plays on (training, a siege) and the page says so on its line;
+                // a line that changes is not a page gone quiet. Logged every 30 s at most, which
+                // also keeps smoke.sh's watchdog fed.
+                lastLabel = label
+                since = Date()
+                if Date().timeIntervalSince(waitLogged) > 30 {
+                    waitLogged = Date()
+                    let waiting = label.range(of: #""waiting":"[^"]*""#, options: .regularExpression).map { String(label[$0]) } ?? "the line changed"
+                    log("STABLE \(lineName) waiting at step \(s.step): \(waiting)")
+                }
+                usleep(300_000)
             } else if Date().timeIntervalSince(since) > 60 {
                 throw stop("the page asked nothing new for 60 s (step \(s.step), last \(tapped ?? "none")): \(label)")
             } else {

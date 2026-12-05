@@ -23,6 +23,11 @@ on:
       - "client/src/ui/**"
       - "client/src/**/*.css"
   workflow_dispatch:
+    inputs:
+      walk:
+        description: "Also run client's 走一遍 page in parts (SMOKE_WALK=1; ceo 2026-12-01: by hand until it runs steadily)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -144,6 +149,8 @@ jobs:
           ruby ci/add-ui-tests.rb ios/App/App.xcodeproj ci/SmokeUITests.swift
       - name: Smoke test on a fresh iPhone simulator
         if: ${{ !cancelled() && steps.device.outcome == 'success' }}
+        env:
+          SMOKE_WALK: ${{ inputs.walk && '1' || '' }}
         run: bash mobile/ci/smoke.sh smoke-out
       # Stage 3's signing (D-163): does a .p12 made by OpenSSL 3 with its defaults, as on the user's
       # Linux machine, go into a macOS keychain? A throwaway self-signed key made here, no secret.
