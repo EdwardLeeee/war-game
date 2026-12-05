@@ -525,15 +525,33 @@ let eventsT0 = 0;
  * the same tap reaching the battlefield's gestures, which in 進駐 pick a building).
  */
 function recordEvents(): void {
+  const push = (text: string) => {
+    if (eventsT0 === 0) eventsT0 = performance.now();
+    lastEvents.push(`${text}+${Math.round(performance.now() - eventsT0)}`);
+    if (lastEvents.length > 16) lastEvents.shift();
+  };
   const on = (e: Event) => {
     const t = e.target instanceof Element ? e.target : null;
     const b = t?.closest("button");
     const what = b !== null && b !== undefined ? `「${labelOf(b)}」` : t === null ? "?" : `${t.tagName.toLowerCase()}${t.id === "" ? "" : `#${t.id}`}`;
-    if (eventsT0 === 0) eventsT0 = performance.now();
-    lastEvents.push(`${e.type}@${what}+${Math.round(performance.now() - eventsT0)}`);
-    if (lastEvents.length > 12) lastEvents.shift();
+    // The button no longer on the page (rebuilt while the finger was on it: ceo 2026-12-05, the app's 取消進駐 a third time).
+    push(`${e.type}@${what}${b !== null && b !== undefined && !b.isConnected ? "（已拆掉）" : ""}`);
   };
   for (const type of ["pointerdown", "pointerup", "pointercancel", "touchstart", "touchend", "touchcancel", "click"]) document.addEventListener(type, on, { capture: true, passive: true });
+  // A row of buttons built again (its buttons taken off the page): which, among the events, so that a tap whose click
+  // never came says whether its button was replaced between the finger down and up.
+  new MutationObserver((list) => {
+    for (const m of list) {
+      const gone = [...m.removedNodes].some((n) => n instanceof Element && (n.tagName === "BUTTON" || n.querySelector("button") !== null));
+      if (!gone || !(m.target instanceof Element) || m.target.closest("#stable-buttons, #stable-detail") !== null) continue;
+      // The same row again and again (a layer drawn each frame): one entry, counted, so the taps stay among the last.
+      const what = `重建@${m.target.classList[0] ?? m.target.tagName.toLowerCase()}`;
+      const last = lastEvents.at(-1) ?? "";
+      const same = new RegExp(`^${escape(what)}(×(\\d+))?\\+`).exec(last);
+      if (same !== null) lastEvents[lastEvents.length - 1] = `${what}×${Number(same[2] ?? "1") + 1}${last.slice(last.lastIndexOf("+"))}`;
+      else push(what);
+    }
+  }).observe(document.body, { childList: true, subtree: true });
 }
 
 /**
