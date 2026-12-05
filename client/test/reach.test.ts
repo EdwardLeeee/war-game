@@ -3,8 +3,9 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { enclosedText, gatherAt, nodeOpen, type ReachCells, type ReachNode } from "../src/game/reach.ts";
-import { NodeKind, Terrain } from "../src/sim.ts";
+import { sendTarget, type Depot } from "../src/game/depot.ts";
+import { enclosedText, gatherAt, nodeOpen, reachable, type ReachCells, type ReachNode } from "../src/game/reach.ts";
+import { NodeKind, Resource, Terrain } from "../src/sim.ts";
 
 const SIZE = 12;
 
@@ -70,4 +71,24 @@ test("enclosedText: what the page says, by kind", () => {
   assert.equal(enclosedText(NodeKind.Tree, false), "這棵樹被圍住了，採不到");
   assert.equal(enclosedText(NodeKind.GoldMine, true), "這座金礦被圍住了，改去採旁邊的");
   assert.equal(enclosedText(NodeKind.Berries, false), "這叢野果被圍住了，採不到");
+});
+
+test("多派 (a depot's ＋) picks among the open ones: the nearest trees to the camp shut in, the nearest open one instead", () => {
+  // The wood (4, 4)–(6, 6) walled in by rock but on its east side (x = 7): only the east column (ids 3, 6, 9) is open.
+  // A lumber camp west of it, (1, 4)–(2, 5): the west column (ids 1, 4, 7) is nearest, 1.5 cells off, and shut in.
+  const w = wood();
+  const rock: [number, number][] = [];
+  for (let x = 3; x <= 7; x++) rock.push([x, 3], [x, 7]);
+  for (let y = 4; y <= 6; y++) rock.push([3, y]);
+  const c = cells(w, rock);
+  const camp: Depot = { id: 1, cx: 1, cy: 4, size: 2, accepts: [Resource.Wood] };
+  assert.deepEqual(sendTarget(camp, Resource.Wood, w, [], [camp]), { node: 1 }, "every tree: (4, 4), shut in");
+  assert.equal(nodeOpen(c, w[0]), false);
+  const open = reachable(c, w);
+  assert.deepEqual(
+    open.map((n) => n.id),
+    [3, 6, 9],
+    "the east column only",
+  );
+  assert.deepEqual(sendTarget(camp, Resource.Wood, open, [], [camp]), { node: 3 }, "the nearest open one: (6, 4)");
 });

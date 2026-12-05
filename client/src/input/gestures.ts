@@ -96,6 +96,11 @@ export class GestureRecognizer {
     return this.fingers.size;
   }
 
+  /** Tests (走一遍): the state, the fingers held, whether the press may tap. */
+  debug(): { state: string; fingers: number[]; noTap: boolean } {
+    return { state: this.state, fingers: [...this.fingers.keys()], noTap: this.noTap };
+  }
+
   /** A finger touches down. noTap: the press stopped a fling, so lifting it is not a tap. */
   down(id: number, x: number, y: number, t: number, noTap = false): void {
     if (this.fingers.has(id)) return;

@@ -44,8 +44,8 @@ test.describe("手機（app 尺寸）", () => {
   test.use({ viewport: { width: 932, height: 430 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
 
   test("放哨所：預覽下寫「自動」和原因；旋轉在打勾左邊、一樣大；按一次轉 45°、寫「轉過」；轉一圈回到自動；打勾帶著朝向蓋下去", async ({ page }, info) => {
-    // 33 s on 1 CPU here (WebKit, res=0.5), about 50 on CI (1.5 times as slow): twice that.
-    test.setTimeout(100_000);
+    // 33 s on 1 CPU here (WebKit, res=0.5), 13 on CI (run 47508975901): twice the slowest.
+    test.setTimeout(70_000);
     const check = watchErrors(page);
     await start(page);
     const spot = await placeOutpost(page);
@@ -95,7 +95,7 @@ test.describe("手機（app 尺寸）", () => {
   });
 
   test("蓋好以前也能轉：選自己的哨所，面板那一排最後是「轉向」；按了轉 45°（face），訊息條「已轉向」打勾", async ({ page }, info) => {
-    // 19 s on 1 CPU here (res=0.5), about 30 on CI: the default 60.
+    // 19 s on 1 CPU here (res=0.5), 8 on CI (run 47508975901): the default 60.
     const check = watchErrors(page);
     await start(page);
     const spot = await placeOutpost(page);
@@ -130,8 +130,7 @@ test.describe("八個朝向牆上都有兵", () => {
   // ceo 2026-12-05 (R27-04's shot had none on 4 and 6: too few spearmen for eight, not the picture): each facing's own
   // stand_m (spec section 2) puts the crew on its wall, the diagonals' on their smaller walls. The real pictures.
   test("同一座哨所、牆上 3 名，轉過八個朝向，每個朝向牆上都畫出 3 名", async ({ page }) => {
-    // 36 s on CI (run 47505884266, before res=0.5), 24 on 1 CPU here: twice CI's.
-    test.setTimeout(75_000);
+    // 24 s on 1 CPU here, 16 on CI (run 47508975901): the default 60.
     const check = watchErrors(page);
     await page.goto(`${URL}&art=x3`);
     await page.getByRole("button", { name: "開始" }).tap();

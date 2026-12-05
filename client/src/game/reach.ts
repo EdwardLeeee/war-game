@@ -41,6 +41,11 @@ export function nodeOpen(c: ReachCells, n: ReachNode): boolean {
   return false;
 }
 
+/** Those a depot's ＋／－ may send to (多派、少派): only the open ones, so it never picks one the simulation refuses. */
+export function reachable<T extends ReachNode>(c: ReachCells, nodes: readonly T[]): T[] {
+  return nodes.filter((n) => nodeOpen(c, n));
+}
+
 /**
  * Where a gather at `node` goes: there when it is open; else the nearest open node of the same kind (from it outwards:
  * the shortest straight line, ties the lower id); null when none is.
