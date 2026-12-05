@@ -254,6 +254,8 @@ function setLine(next: Next | null, done = false): void {
     errors: results.errors.length,
     // A screen it could not get into is buttons not tapped: not ok (its reason in notPressed).
     scenesMissed: counts.scenesMissed,
+    // Why (the app reads only this line: run 47511387821 missed 糧倉 and its reason was nowhere in it).
+    scenesMissedWhy: results.notPressed.filter((n) => n.label === "（整個畫面）" || n.label === "（之後的按鈕）").map((n) => `${n.scene}：${n.reason}`.slice(0, 400)),
     // A button one sees and cannot tap (something over its middle): not ok (#585: 收起 moved over 賣 100 木).
     covered: counts.covered,
     // ✕ and 收起 not as the user put them, or not measured where they should have been (R28-03 B, ceo 2026-11-30).
@@ -961,6 +963,23 @@ async function settle(): Promise<void> {
 let why = "";
 const byLabel = (re: RegExp) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => visible(b) && re.test(labelOf(b)));
 
+/**
+ * Five points on a building of `size` cells round `mid` (cells), the farthest from every unit first (a unit's cell
+ * centre is fx − 0.5, fy − 0.5 in these): a 3 × 3 grid over it, 0.3 cells in from its edges, then its middle.
+ */
+export function freeSpots(mid: { x: number; y: number }, size: number, units: readonly { fx: number; fy: number }[]): { x: number; y: number }[] {
+  const r = Math.max(0, size / 2 - 0.3);
+  const pts: { x: number; y: number }[] = [];
+  for (const dy of [0, -r, r]) for (const dx of [0, -r, r]) pts.push({ x: mid.x + dx, y: mid.y + dy });
+  const clear = (p: { x: number; y: number }) => units.reduce((m, u) => Math.min(m, Math.hypot(u.fx - 0.5 - p.x, u.fy - 0.5 - p.y)), Infinity);
+  // Stable: the middle first among those as clear.
+  return pts
+    .map((p, i) => ({ p, i, c: Math.min(clear(p), 2) }))
+    .sort((a, b) => b.c - a.c || a.i - b.i)
+    .slice(0, 5)
+    .map((e) => e.p);
+}
+
 /** Our building of `type` (made beside home if none), tapped on the battlefield (a setup tap: not judged). */
 function buildingScene(type: number, name: string): Scene {
   let id = -1;
@@ -1010,9 +1029,9 @@ function buildingScene(type: number, name: string): Scene {
       const mid = { x: b.cx + b.size / 2 - 0.5, y: b.cy + b.size / 2 - 0.5 };
       g.centerOn(mid.x, mid.y, 1);
       await sleep(300);
-      // Its middle, then other points of it: a soldier standing on it is picked first (tap rules, #534).
-      const q = Math.max(0, b.size / 2 - 0.8);
-      const spots = [mid, { x: mid.x - q, y: mid.y - q }, { x: mid.x + q, y: mid.y + q }, { x: mid.x - q, y: mid.y + q }, { x: mid.x + q, y: mid.y - q }];
+      // Points over it, those farthest from every unit first: a unit standing on it is picked first (tap rules, #534).
+      // (mobile run 47511387821: five taps 0.2 cells apart on the 糧倉's middle each selected a unit, not it.)
+      const spots = freeSpots(mid, b.size, g.units());
       let tried = "";
       for (const spot of spots) {
         const at = g.cellToScreen(spot.x, spot.y);
