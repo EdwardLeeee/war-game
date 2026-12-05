@@ -104,6 +104,7 @@ import { Placement, placeReason, towerLandOk } from "../ui/placement.ts";
 import { GameView } from "../view/view.ts";
 import { ArmyBook, type ArmyUnit, groupWantMax, inTown, isSoldier, mostlyLoose, movedText, RECRUIT_MESSAGE_TICKS, redirects, type TownArea } from "./army.ts";
 import { MILITIA_WARNING, militiaTownNear } from "./militia.ts";
+import { enclosedText, gatherAt, nodeOpen, type ReachCells, type ReachNode } from "./reach.ts";
 import { crystalSentText, type Depot, type DepotFarm, type DepotNode, DEPOT_RESOURCES, DEPOT_WORD, depotFor, panelResources, pickToSend, pickToTake, sendTarget, type Worker, workersAt } from "./depot.ts";
 import { type DispatchPool, dispatchCount, dispatchPool, NODE_RESOURCE, RESOURCE_WORD, type Villager } from "./dispatch.ts";
 import { autoTrainBuildings, features, garrisonTypes, hasCrystal, holdsOf, outpostHide, outpostSlots } from "./features.ts";
@@ -2149,7 +2150,9 @@ export class Game implements GestureHost {
       this.depotSay(building, "沒有可以派的村民");
       return;
     }
-    const nodes: DepotNode[] = [...view.nodes.values()].map((r) => ({ id: r[NodeField.id], kind: r[NodeField.kind], cx: r[NodeField.cellX], cy: r[NodeField.cellY], amount: r[NodeField.amount] }));
+    // Only those it can gather at (被圍住的資源點: nothing walkable round it, the simulation refuses).
+    const cells = this.reachCells();
+    const nodes: DepotNode[] = this.knownNodes().filter((n) => cells === null || nodeOpen(cells, n));
     const farms: DepotFarm[] = [];
     for (let o = 0; o < b.length; o += BUILDING_STRIDE) {
       if (b[o + BuildingField.owner] !== view.me || b[o + BuildingField.type] !== BuildingType.Farm || b[o + BuildingField.progress] < 1000) continue;
@@ -2202,6 +2205,45 @@ export class Game implements GestureHost {
     return dispatchPool(this.villagers(), { id: nodeId, kind: row[NodeField.kind], cx: row[NodeField.cellX], cy: row[NodeField.cellY] });
   }
 
+  /** The cells as the simulation's walkable asks (被圍住的資源點): the ground learnt, the nodes left, the buildings that block (not a farm, nor a gate). */
+  private reachCells(): ReachCells | null {
+    const view = this.view;
+    const b = view?.curr?.snap.buildings;
+    if (view === null || b === undefined) return null;
+    const size = view.map.size;
+    const built = new Uint8Array(size * size);
+    for (let o = 0; o < b.length; o += BUILDING_STRIDE) {
+      const type = b[o + BuildingField.type];
+      if (type === BuildingType.Gate || view.rules.buildings[type]?.walkable === true) continue;
+      const f = view.footprint(b, o);
+      for (let y = f.y; y < f.y + f.h; y++) {
+        for (let x = f.x; x < f.x + f.w; x++) if (x >= 0 && y >= 0 && x < size && y < size) built[y * size + x] = 1;
+      }
+    }
+    return { size, ground: view.ground, nodeAt: view.nodeAt, built };
+  }
+
+  /** The nodes the player knows (cells, what is left). */
+  private knownNodes(): ReachNode[] {
+    const view = this.view;
+    return view === null ? [] : [...view.nodes.values()].map((r) => ({ id: r[NodeField.id], kind: r[NodeField.kind], cx: r[NodeField.cellX], cy: r[NodeField.cellY], amount: r[NodeField.amount] }));
+  }
+
+  /**
+   * Where a gather at `node` goes (被圍住的資源點, ceo 2026-12-05): there when one of the eight cells round it is walkable
+   * (the simulation refuses it else); else the nearest open one of its kind, saying so; none: null, saying so.
+   */
+  private openGather(node: number): number | null {
+    const cells = this.reachCells();
+    if (cells === null) return node;
+    const nodes = this.knownNodes();
+    const to = gatherAt(cells, nodes, node);
+    if (to === node) return node;
+    const kind = nodes.find((n) => n.id === node)?.kind ?? -1;
+    this.toast(enclosedText(kind, to !== null));
+    return to;
+  }
+
   /** 派村民: a share of them gathers at the node, by the player's own `gather` (the economy ratio leaves them, D-050). */
   dispatch(nodeId: number, share: number): void {
     const row = this.view?.nodes.get(nodeId);
@@ -2213,8 +2255,11 @@ export class Game implements GestureHost {
       return;
     }
     const u = pool.ids.slice(0, n).sort((a, c) => a - c);
-    this.apply([{ kind: "command", cmd: { c: "gather", u, node: nodeId } }]);
-    this.toast(`派 ${n} 名村民去採${RESOURCE_WORD[NODE_RESOURCE[row[NodeField.kind]]] ?? ""}`);
+    // 被圍住的資源點: sent to one beside it, or nowhere; openGather says which.
+    const to = this.openGather(nodeId);
+    if (to === null) return;
+    this.apply([{ kind: "command", cmd: { c: "gather", u, node: to } }]);
+    if (to === nodeId) this.toast(`派 ${n} 名村民去採${RESOURCE_WORD[NODE_RESOURCE[row[NodeField.kind]]] ?? ""}`);
   }
 
   /** 全軍: every soldier of ours that is not stationed in a town. */
@@ -3111,7 +3156,10 @@ export class Game implements GestureHost {
             const released = this.army.refused(ev.seq);
             this.setStance(released, Stance.Aggressive);
             this.offWalls(released);
-            if (cmd?.auto !== true) this.overlays.toast(rejectText(ev.reason, cmd));
+            // A gather refused at a node still there: nothing walkable round it (被圍住的資源點), not 目標不在了.
+            const enclosed = cmd?.c === "gather" && ev.reason === Reject.InvalidTarget ? view.nodes.get(cmd.node) : undefined;
+            const text = enclosed !== undefined && enclosed[NodeField.amount] > 0 ? enclosedText(enclosed[NodeField.kind], false) : rejectText(ev.reason, cmd);
+            if (cmd?.auto !== true) this.overlays.toast(text);
           } else {
             if (ev.k === "unit_trained") {
               // A place kept for its type (D-138 B): it walks into that building, not to a group.
@@ -3809,11 +3857,19 @@ export class Game implements GestureHost {
           view.selection = { units: [], building: null };
           view.inspected = null;
           break;
-        case "command":
-          this.command(it.cmd);
-          this.markCommand(it.cmd);
-          if (it.cmd.c === "repair" && view.buildingRepairLocked(it.cmd.building)) this.overlays.toast(REPAIR_LOCKED_TEXT);
+        case "command": {
+          // 被圍住的資源點 (ceo 2026-12-05): a gather at one with nothing walkable round it goes to the nearest open one of its kind, or nowhere.
+          let cmd = it.cmd;
+          if (cmd.c === "gather") {
+            const to = this.openGather(cmd.node);
+            if (to === null) break;
+            if (to !== cmd.node) cmd = { ...cmd, node: to };
+          }
+          this.command(cmd);
+          this.markCommand(cmd);
+          if (cmd.c === "repair" && view.buildingRepairLocked(cmd.building)) this.overlays.toast(REPAIR_LOCKED_TEXT);
           break;
+        }
         case "townAttack":
           // 點城鎮＝攻擊這座城 (D-100): once on this device.
           if (!loadHintSeen(KEEP_HINT_KEY)) {

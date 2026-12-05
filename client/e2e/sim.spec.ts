@@ -257,6 +257,71 @@ test("點資源派村民（D-061）：沒選東西時點一棵樹，面板寫別
   await expect.poll(async () => (await farmers(page)).filter((f) => nearest.includes(f.id)).every((f) => f.target === t.id), { timeout: 15_000 }).toBe(true);
 });
 
+test("被圍住的樹（ceo 2026-12-05，走一遍在 app 上點到的 642）：按 ½ 或選了村民再點它，改派到旁邊採得到的那棵，提示「被圍住了，改去採旁邊的」，村民真的去採", async ({ page }, info) => {
+  test.setTimeout(120_000);
+  await start(page, "?test=1&tps=60");
+  const kindOf = new Map((await page.evaluate(() => window.__proto?.game?.nodes() ?? [])).map((n) => [n.id, n.kind]));
+  // Villagers cutting wood elsewhere, for the panel's ½.
+  await expect.poll(async () => (await farmers(page)).filter((f) => f.order === 4 && kindOf.get(f.target) === 0).length, { timeout: 60_000 }).toBeGreaterThanOrEqual(2);
+  await pause(page);
+  await page.evaluate(() => window.__proto?.game?.select([]));
+  // Trees with a tree on all eight sides (what the simulation refuses: nothing walkable round it), the nearest the home first.
+  const enclosed = await page.evaluate(() => {
+    const g = window.__proto?.game;
+    if (g === undefined) return [];
+    const home = g.home() ?? { cx: 0, cy: 0 };
+    const nodes = g.nodes().filter((n) => n.amount > 0);
+    const at = new Set(nodes.map((n) => `${n.cx},${n.cy}`));
+    const shut = (n: { cx: number; cy: number }) => {
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if ((dx !== 0 || dy !== 0) && !at.has(`${n.cx + dx},${n.cy + dy}`)) return false;
+      return true;
+    };
+    return nodes
+      .filter((n) => n.kind === 0 && shut(n))
+      .sort((a, b) => Math.hypot(a.cx - home.cx, a.cy - home.cy) - Math.hypot(b.cx - home.cx, b.cy - home.cy))
+      .slice(0, 20);
+  });
+  // One a tap picks.
+  let tree: (typeof enclosed)[number] | null = null;
+  for (const n of enclosed) {
+    await page.evaluate(([x, y]) => window.__proto?.game?.centerOn(x + 0.5, y + 2), [n.cx, n.cy] as const);
+    const p = await toScreen(page, { x: n.cx, y: n.cy });
+    const hit = await page.evaluate(([x, y]) => window.__proto?.game?.pickIdAt(x, y) ?? null, [p.x, p.y] as const);
+    if (hit?.kind === "node" && hit.id === n.id) {
+      tree = n;
+      break;
+    }
+  }
+  if (tree === null) throw new Error(`no enclosed tree to tap (${enclosed.length} enclosed)`);
+  const t = tree;
+  await tap(page, await toScreen(page, { x: t.cx, y: t.cy }));
+  const panel = page.locator(".sel-info");
+  await panel.getByRole("button", { name: /^派 ½ 村民過來：[1-9]/ }).tap();
+  await expect(page.getByRole("status").filter({ hasText: "這棵樹被圍住了，改去採旁邊的" })).toBeVisible();
+  // Sent to another tree, one beside it (the nearest open: its own wood's edge, a few cells at most).
+  const nodesNow = await page.evaluate(() => window.__proto?.game?.nodes() ?? []);
+  await expect.poll(() => lastSent(page)).toMatchObject({ c: "gather" });
+  const sent = (await lastSent(page)) as { c: string; u: number[]; node: number };
+  const to = nodesNow.find((n) => n.id === sent.node);
+  expect(to?.kind).toBe(0);
+  expect(sent.node).not.toBe(t.id);
+  expect(Math.hypot((to?.cx ?? 999) - t.cx, (to?.cy ?? 999) - t.cy)).toBeLessThanOrEqual(4);
+  await shot(page, info, "enclosed-tree");
+  await page.getByRole("button", { name: "繼續", exact: true }).tap();
+  // The simulation takes it: they go there, sent by hand.
+  await expect.poll(async () => (await farmers(page)).filter((f) => sent.u.includes(f.id)).every((f) => f.order === 4 && f.target === sent.node && f.handPicked), { timeout: 15_000 }).toBe(true);
+  // Selected villagers, the same tree tapped: the same.
+  await pause(page);
+  const ids = await selectFarmers(page);
+  await page.evaluate(([x, y]) => window.__proto?.game?.centerOn(x + 0.5, y + 2), [t.cx, t.cy] as const);
+  await tap(page, await toScreen(page, { x: t.cx, y: t.cy }));
+  await expect.poll(async () => ((await lastSent(page)) as { u?: number[] } | undefined)?.u).toEqual(ids);
+  const again = (await lastSent(page)) as { c: string; node: number };
+  expect(again.c).toBe("gather");
+  expect(again.node).not.toBe(t.id);
+  await expect(page.getByRole("status").filter({ hasText: "目標不在了" })).toHaveCount(0);
+});
+
 test("介面：資源列是模擬的數字；選主城 → 訓練村民 → 佇列顯示 → 村民出生、人口增加", async ({ page }, info) => {
   await start(page, "?test=1&tps=60");
   await pause(page);
