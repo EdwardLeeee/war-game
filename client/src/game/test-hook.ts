@@ -42,7 +42,7 @@ export interface GameHook {
   /** Screen position (CSS px) of a cell's centre. */
   cellToScreen(cx: number, cy: number): { x: number; y: number };
   /** Units in the latest snapshot, with screen positions, cells (and fractional cells), action, order and carried amount. */
-  units(): { id: number; owner: number; type: number; sx: number; sy: number; cx: number; cy: number; fx: number; fy: number; action: number; order: number; target: number; carry: number; stance: number; loose: boolean; handPicked: boolean }[];
+  units(): { id: number; owner: number; type: number; sx: number; sy: number; cx: number; cy: number; fx: number; fy: number; action: number; order: number; target: number; carry: number; stance: number; loose: boolean; handPicked: boolean; hp: number }[];
   /** Select these own units (test set-up; the gestures that select are tested elsewhere). */
   select(units: number[]): void;
   startPlacement(type: number): void;
@@ -62,7 +62,7 @@ export interface GameHook {
   resume(): void;
   /** Buildings in the latest snapshot: top-left cell and footprint size. */
   /** `soldiers`: hiding inside (round 7; ours only). */
-  buildings(): { id: number; owner: number; type: number; cx: number; cy: number; size: number; progress: number; flags: number; soldiers: number; posted: number; facing: number }[];
+  buildings(): { id: number; owner: number; type: number; cx: number; cy: number; size: number; progress: number; flags: number; soldiers: number; posted: number; facing: number; hp: number }[];
   /** The init message the game started with (難度, time limit, who the computer plays). */
   init(): Record<string, unknown> | null;
   /** Resource nodes the player knows about, with cells. */
@@ -293,6 +293,7 @@ export function gameHook(game: Game): GameHook {
           carry: u[o + U.carryAmount],
           stance: u[o + U.stance],
           loose: (u[o + U.flags] & UnitFlag.Loose) !== 0,
+          hp: u[o + U.hp],
           handPicked: (u[o + U.flags] & UnitFlag.HandPicked) !== 0,
         });
       }
@@ -313,7 +314,7 @@ export function gameHook(game: Game): GameHook {
       if (b === undefined || game.view === null) return [];
       const out = [];
       for (let o = 0; o < b.length; o += BUILDING_STRIDE) {
-        out.push({ id: b[o + B.id], owner: b[o + B.owner], type: b[o + B.type], cx: b[o + B.cellX], cy: b[o + B.cellY], size: game.view.rules.buildings[b[o + B.type]]?.size ?? 1, progress: b[o + B.progress], flags: b[o + B.flags], soldiers: b[o + B.soldiers], posted: b[o + B.posted], facing: b[o + B.facing] });
+        out.push({ id: b[o + B.id], owner: b[o + B.owner], type: b[o + B.type], cx: b[o + B.cellX], cy: b[o + B.cellY], size: game.view.rules.buildings[b[o + B.type]]?.size ?? 1, progress: b[o + B.progress], flags: b[o + B.flags], soldiers: b[o + B.soldiers], posted: b[o + B.posted], facing: b[o + B.facing], hp: b[o + B.hp] });
       }
       return out;
     },
