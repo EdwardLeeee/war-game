@@ -390,7 +390,18 @@ gpu_note() { # gpu_note <k> <label> <step>: the summary's words and, swap low, t
 # parts as above (按鈕不動: stable-buttons, mobile-stable-buttons-k; 走一遍: walk, mobile-walk-k);
 # what each part did into summary, status 1 on a failure.
 parts_run() {
-    local pline="$1" plink="$2" ptitle="$3" required="$4" parts="$5" k label t code note said lost again late
+    local pline="$1" plink="$2" ptitle="$3" required="$4" parts="$5" k label t code note said="" lost again late
+    # How many parts the page says, from part 1's run, or from its run again when the first did not
+    # print it (run 47544758558: part 1 stopped at step 2, ran again, and the count stayed the default).
+    page_parts() {
+        said=$(grep -oE "STABLE ${pline} \\{.*\"parts\":[0-9]+" "${out}/$1.txt" | head -n 1 | sed -E 's/.*"parts":([0-9]+)$/\1/')
+        if [ -n "${said}" ] && [ "${said}" -ge 1 ] && [ "${said}" -le 8 ]; then
+            parts=${said}
+            note="${note} (the page has ${parts} parts)"
+        else
+            said=""
+        fi
+    }
     summary=""
     k=0
     while [ "${k}" -lt "${parts}" ]; do
@@ -411,13 +422,7 @@ parts_run() {
         code=0
         stable_run "${label}" "${plink}-${k}" "${required}" "${k}" "${pline}" || code=$?
         note="part ${k} exit ${code} in $(minutes "${t}") min"
-        if [ "${k}" = 1 ]; then
-            said=$(grep -oE "STABLE ${pline} \\{.*\"parts\":[0-9]+" "${out}/${label}.txt" | head -n 1 | sed -E 's/.*"parts":([0-9]+)$/\1/')
-            if [ -n "${said}" ] && [ "${said}" -ge 1 ] && [ "${said}" -le 8 ]; then
-                parts=${said}
-                note="${note} (the page has ${parts} parts)"
-            fi
-        fi
+        [ "${k}" = 1 ] && page_parts "${label}"
         lost=$(field_of "${label}" gpuLost)
         if [ -n "${lost}" ] || { [ "${code}" -ne 0 ] && ! grep -qE "STABLE ${pline} \\{.*\"done\":true" "${out}/${label}.txt"; }; then
             if [ -n "${lost}" ]; then
@@ -438,6 +443,7 @@ parts_run() {
                 stable_run "${label}-again" "${plink}-${k}" "${required}" "${k}" "${pline}" || code=$?
                 note="${note}, ran again (第 ${k} 段重跑過): exit ${code} in $(minutes "${t}") min"
                 label="${label}-again"
+                [ "${k}" = 1 ] && [ -z "${said}" ] && page_parts "${label}"
                 again=$(field_of "${label}" gpuLost)
                 if [ -n "${again}" ]; then
                     note="${note}, WebGL lost again at step ${again} ($(gpu_mem "${label}")): failed"
