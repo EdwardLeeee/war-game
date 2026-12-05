@@ -45,8 +45,53 @@ final class SmokeUITests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
     }
 
+    /// Each test ends saying how many timed-out UI queries it let pass (record(_:)); over 10, a
+    /// WARNING too: the runner itself may be unfit (ceo 2026-12-02). smoke.sh lists these lines.
+    override func tearDown() {
+        log("UI queries timed out \(queryTimeouts) time(s) in \(name)")
+        if queryTimeouts > 10 {
+            log("WARNING: UI queries timed out \(queryTimeouts) times in \(name): the runner may be unfit (at \(epochMs()))")
+        }
+        super.tearDown()
+    }
+
     private func log(_ what: String) {
         print(String(format: "SMOKE %6.1fs %@", Date().timeIntervalSince(t0), what))
+    }
+
+    /// XCUITest's "Failed to get matching snapshots: Timed out while evaluating UI query" (the app
+    /// too busy to answer its accessibility tree: release run 46713336800's main test at 258 s,
+    /// opening a game with the real art on a 7 GB runner; #616's bg-trips): the runner's, not the
+    /// app's or the test's. Not a failure: a WARNING with the time (smoke.sh adds the runner's
+    /// memory then, by "(at <ms>)"), counted; the wait it came in goes on (waitLong) until its own
+    /// time is up (ceo 2026-12-02). Only within a wait (waitLong, waitForGameTime: `waiting` > 0);
+    /// anywhere else, and every other issue, as XCTest records it.
+    private var queryTimeouts = 0
+    private var waiting = 0
+    override func record(_ issue: XCTIssue) {
+        let d = issue.compactDescription
+        if waiting > 0 && (d.contains("Timed out while evaluating UI query") || d.contains("Failed to get matching snapshots")) {
+            queryTimeouts += 1
+            print(String(format: "SMOKE %6.1fs WARNING: UI query timed out (%d so far): %@ (at %lld)",
+                         Date().timeIntervalSince(t0), queryTimeouts, String(d.prefix(140)), epochMs()))
+            return
+        }
+        super.record(issue)
+    }
+
+    /// waitForExistence that a timed-out UI query does not end early: asked again 3 s later, until
+    /// `timeout` is up (a plain wait that runs out ends it).
+    private func waitLong(_ e: XCUIElement, timeout: TimeInterval) -> Bool {
+        waiting += 1
+        defer { waiting -= 1 }
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            let before = queryTimeouts
+            if e.waitForExistence(timeout: max(1, end.timeIntervalSinceNow)) { return true }
+            if queryTimeouts == before { return false }
+            sleep(3)
+        }
+        return false
     }
 
     private func shot(_ name: String) {
@@ -108,6 +153,9 @@ final class SmokeUITests: XCTestCase {
     /// Waits until the HUD's game time reaches `seconds`, closing any 知道了 dialog on the way
     /// and saying when the clock stops; the last time seen (-1: no clock at all).
     private func waitForGameTime(_ seconds: Int, timeout: TimeInterval) -> Int {
+        // A wait: a timed-out UI query in it is let pass (record(_:)), the clock read again.
+        waiting += 1
+        defer { waiting -= 1 }
         var last = -1
         var since = Date()
         var stalled = false
@@ -276,7 +324,7 @@ final class SmokeUITests: XCTestCase {
         let part = Int(env["STABLE_PART"] ?? "")
         app.launch()
         let link = app.links[which].firstMatch
-        if !link.waitForExistence(timeout: 180) { throw stop("no \(which) link on the start screen") }
+        if !waitLong(link, timeout: 180) { throw stop("no \(which) link on the start screen") }
         link.tap()
         log("opened \(which)")
         let line = first(.staticText, "label BEGINSWITH %@", "\(lineName) ")
@@ -640,7 +688,7 @@ final class SmokeUITests: XCTestCase {
         app.launch()
         log("launched")
         let start = app.buttons["開始"].firstMatch
-        if !start.waitForExistence(timeout: 180) { throw stop("開始 never appeared") }
+        if !waitLong(start, timeout: 180) { throw stop("開始 never appeared") }
         // 美術 off for this game (ceo 2026-12-01; mobile-diag.js's link): the background save has no
         // use for it, and on a 7 GB runner it ran short of memory. With smoke.sh's services removed
         // too, swap at most 0.6–1.5 GB against 2.1–4.4 GB, three pairs on one runner each (runs
@@ -650,7 +698,7 @@ final class SmokeUITests: XCTestCase {
         start.tap()
         log("tapped 開始")
         let ok = app.buttons["知道了"].firstMatch
-        if ok.waitForExistence(timeout: 240) { ok.tap() }
+        if waitLong(ok, timeout: 240) { ok.tap() }
         let early = waitForGameTime(70, timeout: 300)
         if early < 70 { throw stop("the game time never passed 1:10 (last seen \(early) s)") }
 
@@ -686,7 +734,7 @@ final class SmokeUITests: XCTestCase {
             app.terminate()
             app.launch()
             let goOn = first(.button, "label BEGINSWITH %@", "繼續上一局")
-            if !goOn.waitForExistence(timeout: 180) {
+            if !waitLong(goOn, timeout: 180) {
                 findings.append("kill \(k + 1): no 繼續上一局")
                 throw stop(findings.joined(separator: "\n"))
             }
@@ -730,23 +778,41 @@ final class SmokeUITests: XCTestCase {
         app.launch()
         log("launched")
         let start = app.buttons["開始"].firstMatch
-        if !start.waitForExistence(timeout: 180) { throw stop("開始 never appeared") }
+        if !waitLong(start, timeout: 180) { throw stop("開始 never appeared") }
         log("start screen")
         shot("01-start-screen")
         checkDiag("on the start screen")
         if first(.button, "label BEGINSWITH %@", "繼續上一局").exists { findings.append("a fresh install already offers 繼續上一局") }
 
-        // 2. A game: 開局提示 (D-044) pauses it until 知道了.
+        // 2. A game: 開局提示 (D-044) pauses it until 知道了. How long the game took to open (ceo
+        // 2026-12-02: 開始 to 開局提示, which comes once the game is drawn with its art, and to the
+        // first game time read), logged now and again at the end.
         start.tap()
+        let tapped = Date()
         log("tapped 開始")
         let ok = app.buttons["知道了"].firstMatch
-        if ok.waitForExistence(timeout: 240) {
+        var hintAfter = -1.0
+        if waitLong(ok, timeout: 240) {
+            hintAfter = Date().timeIntervalSince(tapped)
             shot("02-town-hint")
             ok.tap()
-            log("closed 開局提示")
+            log(String(format: "closed 開局提示 (it came %.1f s after 開始)", hintAfter))
         } else {
             log("no 開局提示 within 240 s")
         }
+        var clockAfter = -1.0
+        let clockBy = Date().addingTimeInterval(60)
+        waiting += 1
+        while Date() < clockBy {
+            if gameSeconds() != nil {
+                clockAfter = Date().timeIntervalSince(tapped)
+                break
+            }
+            usleep(500_000)
+        }
+        waiting -= 1
+        let openedIn = String(format: "the game opened: 開局提示 %.1f s, the game time first read %.1f s after 開始 (-1: never)", hintAfter, clockAfter)
+        log(openedIn)
 
         // 3a. Away and back, not killed (D-163, the background save): the page's live log says
         // whether "hidden" came, how long the page ran and when the save landed.
@@ -791,7 +857,7 @@ final class SmokeUITests: XCTestCase {
         app.launch()
         log("launched again")
         let goOn = first(.button, "label BEGINSWITH %@", "繼續上一局")
-        if !goOn.waitForExistence(timeout: 180) { throw stop("no 繼續上一局 after opening again") }
+        if !waitLong(goOn, timeout: 180) { throw stop("no 繼續上一局 after opening again") }
         let opened = checkDiag("after opening again")
         // Read before the tap: the button is gone after it.
         let offered = goOn.label
@@ -814,6 +880,123 @@ final class SmokeUITests: XCTestCase {
         if start.exists && start.isHittable { findings.append("開始 still on screen after going on") }
         shot("05-continued")
         checkDiag("after going on")
+
+        log(openedIn)
+        log(findings.isEmpty ? "done" : "done, \(findings.count) finding(s)")
+        for f in findings { log("FINDING: \(f)") }
+        if !findings.isEmpty {
+            print(app.debugDescription)
+            XCTFail(findings.joined(separator: "\n"))
+        }
+    }
+
+    /// mobile-diag's "savedBuild", the kept game's sim build, as read now: nil, none; "?", no line.
+    private func keptBuild() -> String? {
+        let e = first(.staticText, "label BEGINSWITH %@", "mobile-diag ")
+        guard e.waitForExistence(timeout: 10) else { return "?" }
+        let label = e.label
+        guard let r = label.range(of: #""savedBuild":(null|"[^"]*")"#, options: .regularExpression) else { return "?" }
+        let v = String(label[r].dropFirst(13))
+        return v == "null" ? nil : String(v.dropFirst().dropLast())
+    }
+
+    /// keptBuild() until it is `want` (nil: none kept) or `seconds` pass; the last read.
+    private func waitKept(_ want: String?, within seconds: Double) -> String? {
+        let end = Date().addingTimeInterval(seconds)
+        var last = keptBuild()
+        while last != want && Date() < end {
+            usleep(500_000)
+            last = keptBuild()
+        }
+        return last
+    }
+
+    /// keptBuild() until some game is kept or `seconds` pass; nil: none.
+    private func waitKeptSome(within seconds: Double) -> String? {
+        let end = Date().addingTimeInterval(seconds)
+        var last = keptBuild()
+        while (last == nil || last == "?") && Date() < end {
+            usleep(500_000)
+            last = keptBuild()
+        }
+        return last == "?" ? nil : last
+    }
+
+    /// An app updated over a game kept by an older build (ceo 2026-12-01, the release list's item
+    /// 16: TestFlight 0.1.0 (4) kept its games with sim build 40b95e9b4837, mobile-diag.js's
+    /// OLD_BUILD): opened again, 繼續上一局 is there but grey with 「網站已經更新，這一局不能繼續」,
+    /// a tap on it does nothing (the app neither leaves nor hangs), and 開始 starts a new game. At
+    /// the end the kept game is cleared, so no test after meets it. XCTest runs a class's tests by
+    /// name, so this comes after testFreshInstallPlaySaveContinue, on the game it kept; with none
+    /// kept, a game is played past its 30 s save first.
+    func testOldBuildSave() throws {
+        t0 = Date()
+        let old = "40b95e9b4837"
+        app.launch()
+        log("launched")
+        let start = app.buttons["開始"].firstMatch
+        if !start.waitForExistence(timeout: 180) { throw stop("開始 never appeared") }
+        var kept = waitKeptSome(within: 5)
+        if kept == nil {
+            log("no kept game: playing one past its 30 s save")
+            start.tap()
+            let played = waitForGameTime(40, timeout: 300)
+            if played < 40 { throw stop("the game time never passed 0:40 (last seen \(played) s)") }
+            app.terminate()
+            app.launch()
+            if !start.waitForExistence(timeout: 180) { throw stop("開始 never appeared after the game") }
+            kept = waitKeptSome(within: 10)
+        }
+        guard let before = kept else { throw stop("no kept game to make an old build's") }
+        log("kept game's build \(before)")
+
+        // The kept game made the old build's, then the app closed and opened again.
+        let link = app.links["mobile-save-old-build"].firstMatch
+        if !link.waitForExistence(timeout: 30) { throw stop("no mobile-save-old-build link on the start screen") }
+        link.tap()
+        if waitKept(old, within: 10) != old { throw stop("the kept game's build was not made \(old)") }
+        log("kept game's build made \(old)")
+        app.terminate()
+        app.launch()
+        log("opened again")
+
+        let resume = first(.button, "label BEGINSWITH %@", "繼續上一局")
+        if !resume.waitForExistence(timeout: 180) {
+            findings.append("an old build's game: no 繼續上一局 on the start screen")
+        } else {
+            log("繼續上一局: enabled \(resume.isEnabled), label \(resume.label)")
+            if resume.isEnabled { findings.append("an old build's game: 繼續上一局 not grey") }
+            let note = first(.staticText, "label CONTAINS %@", "網站已經更新，這一局不能繼續")
+            if !note.waitForExistence(timeout: 10) { findings.append("an old build's game: no 「網站已經更新，這一局不能繼續」") }
+            shot("07-old-build-blocked")
+            resume.tap()
+            sleep(3)
+            if app.state != .runningForeground {
+                findings.append("an old build's game: the app left after a tap on the grey 繼續上一局 (state \(app.state.rawValue))")
+            }
+            if !(start.exists && start.isHittable) { findings.append("an old build's game: 開始 gone after a tap on the grey 繼續上一局") }
+        }
+        checkDiag("an old build's game")
+
+        // 開始: a new game, its time going.
+        start.tap()
+        log("tapped 開始")
+        let ran = waitForGameTime(10, timeout: 300)
+        if ran < 10 { findings.append("an old build's game: the new game's time never passed 0:10 (last seen \(ran) s)") }
+        log("the new game at \(ran) s")
+
+        // The kept game cleared, for the tests after.
+        app.terminate()
+        app.launch()
+        if !start.waitForExistence(timeout: 180) { throw stop("開始 never appeared to clear the kept game") }
+        let clear = app.links["mobile-save-clear"].firstMatch
+        if !clear.waitForExistence(timeout: 30) { throw stop("no mobile-save-clear link on the start screen") }
+        clear.tap()
+        if let left = waitKept(nil, within: 10) {
+            findings.append("the kept game not cleared (savedBuild \(left))")
+        } else {
+            log("kept game cleared")
+        }
 
         log(findings.isEmpty ? "done" : "done, \(findings.count) finding(s)")
         for f in findings { log("FINDING: \(f)") }
