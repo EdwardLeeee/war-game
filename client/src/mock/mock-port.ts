@@ -709,6 +709,17 @@ export class MockPort implements SimPort {
     return b.id;
   }
 
+  /** Tests (R27-04: as many on each outpost's wall): a unit of ours of this type at (cx, cy); its id. */
+  addUnit(type: UnitType, cx: number, cy: number): number {
+    const info = this.rules.units[type] ?? MOCK_RULES.units[type];
+    const u: MUnit = {
+      id: this.nextId++, owner: ME, type, x: centre(cx), y: centre(cy), hp: info.hp, shield: info.shield,
+      facing: 0, stance: Stance.Aggressive, flags: 0, target: null, order: Order.None, cast: 0, inside: -1, hidden: false,
+    };
+    this.units.push(u);
+    return u.id;
+  }
+
   /** Tests (D-138 A): a town's state and owner from now (a town lost, or taken). */
   setTown(id: number, state: TownState, owner: number): void {
     const t = this.towns.find((v) => v.id === id);

@@ -124,6 +124,38 @@ test.describe("手機（app 尺寸）", () => {
   });
 });
 
+test.describe("八個朝向牆上都有兵", () => {
+  test.use({ viewport: { width: 932, height: 430 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
+
+  // ceo 2026-12-05 (R27-04's shot had none on 4 and 6: too few spearmen for eight, not the picture): each facing's own
+  // stand_m (spec section 2) puts the crew on its wall, the diagonals' on their smaller walls. The real pictures.
+  test("同一座哨所、牆上 3 名，轉過八個朝向，每個朝向牆上都畫出 3 名", async ({ page }) => {
+    test.setTimeout(120_000);
+    const check = watchErrors(page);
+    await page.goto(`${URL}&art=x3`);
+    await page.getByRole("button", { name: "開始" }).tap();
+    await page.waitForFunction(() => window.__proto?.ready === true);
+    const home = await page.evaluate(() => window.__proto?.game?.home() ?? { cx: 20, cy: 70 });
+    const spot = await page.evaluate(([x, y]) => window.__proto?.game?.buildSpotNear(12, x, y) ?? null, [home.cx + 8, home.cy - 6] as const);
+    if (spot === null) throw new Error("nowhere for an outpost");
+    await page.evaluate(([x, y]) => window.__proto?.game?.centerOn(x, y, 2), [spot.x + 1.5, spot.y + 1.5] as const);
+    // Those drawn on walls here before ours (another's outpost in view).
+    await page.waitForTimeout(500);
+    const before = (await page.evaluate(() => window.__proto?.game?.crew()))?.drawn ?? 0;
+    const id = await page.evaluate(([x, y]) => window.__proto?.game?.addBuilding(12, x, y) ?? -1, [spot.x, spot.y] as const);
+    const men: number[] = [];
+    for (let i = 0; i < 3; i++) men.push(await page.evaluate(([x, y]) => window.__proto?.game?.addUnit(1, x, y) ?? -1, [spot.x + i, spot.y + 4] as const));
+    await page.evaluate(([u, b]) => window.__proto?.game?.send({ c: "post", u, building: b }), [men, id] as const);
+    await expect.poll(async () => (await buildings(page)).find((b) => b.id === id)?.soldiers, { timeout: 30_000 }).toBe(3);
+    for (let k = 0; k < 8; k++) {
+      await page.evaluate(([b, d]) => window.__proto?.game?.send({ c: "face", building: b, dir: d }), [id, k] as const);
+      await expect.poll(async () => (await buildings(page)).find((b) => b.id === id)?.facing).toBe(k);
+      await expect.poll(async () => ((await page.evaluate(() => window.__proto?.game?.crew()))?.drawn ?? 0) - before, { message: `facing ${k}` }).toBe(3);
+    }
+    check();
+  });
+});
+
 test.describe("電腦（滑鼠）", () => {
   test.use({ viewport: { width: 1366, height: 768 }, isMobile: false, hasTouch: false, deviceScaleFactor: 1 });
 

@@ -117,6 +117,8 @@ export interface GameHook {
   damage(id: number, hp: number): void;
   /** Fake world only: a finished building of ours of this type at (cx, cy), 自動訓練 on (D-138 B: a range); its id. */
   addBuilding(type: number, cx: number, cy: number): number;
+  /** Fake world only: a unit of ours of this type (UnitType) at (cx, cy) (R27-04: as many on each outpost's wall); its id. */
+  addUnit(type: number, cx: number, cy: number): number;
   /** Fake world only: a town's state (TownState) and owner from now (D-138 A: a town lost on the way). */
   setTown(id: number, state: number, owner: number): void;
   /** Fake world only: the game over, `winner` winning for `reason` (GameOverReason; the result screen); `timeline`: 局後統計's (a test's fixture). */
@@ -381,6 +383,7 @@ export function gameHook(game: Game): GameHook {
       if (game.portForTest instanceof MockPort) game.portForTest.damage(id, hp);
     },
     addBuilding: (type, cx, cy) => (game.portForTest instanceof MockPort ? game.portForTest.addBuilding(type as Parameters<MockPort["addBuilding"]>[0], cx, cy) : -1),
+    addUnit: (type, cx, cy) => (game.portForTest instanceof MockPort ? game.portForTest.addUnit(type as Parameters<MockPort["addUnit"]>[0], cx, cy) : -1),
     setTown: (id, state, owner) => {
       if (game.portForTest instanceof MockPort) game.portForTest.setTown(id, state as Parameters<MockPort["setTown"]>[1], owner);
     },
