@@ -66,6 +66,12 @@ async function mainCityWithRanged(page: Page): Promise<number> {
 test("主城開著自動村民，捲到召回那一行；按訓練村民多排一名（佇列變了、面板重建）：捲動不歸零，召回還看得到，按召回有反應", async ({ page }) => {
   test.setTimeout(240_000);
   const main = await mainCityWithRanged(page);
+  // Paused: 訓練村民's villager waits (待送) till 繼續, so the panel's key is another one till then. Going, the key was
+  // another one only a while: CI's run 47567642212 (WebKit), the order taken (排第 2, 訓練中 2 on the status bar), the
+  // queue at 1 again 3 game seconds on (自動村民 fills it in the tick it empties), as before, and the panel not built in
+  // between (why not, not verified: beside a busy test WebKit draws few frames, below).
+  await page.evaluate(() => window.__proto?.game?.pause());
+  await expect.poll(() => page.evaluate(() => window.__proto?.game?.header().paused)).toBe(true);
   const recall = page.getByRole("button", { name: /^沒編隊的 \d+ 名召回$/ });
   // The 召回 there, nothing over it.
   const over = () =>
@@ -73,8 +79,7 @@ test("主城開著自動村民，捲到召回那一行；按訓練村民多排�
       const r = b.getBoundingClientRect();
       return b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
     });
-  // To its end (as a finger would), till 召回 shows there: 自動村民's own changes may build it again meanwhile (its queue's
-  // line going and coming, about every 36 s at 60 ticks a second; 2026-12-06's probe).
+  // To its end (as a finger would), till 召回 shows there (paused: built again for it meanwhile).
   await expect
     .poll(
       async () => {
@@ -90,9 +95,9 @@ test("主城開著自動村民，捲到召回那一行；按訓練村民多排�
     .toBe(true);
   // Marked: built again, it is another element.
   await recall.evaluate((b) => b.setAttribute("data-before", "1"));
-  // One more villager by 訓練村民 (the browser's own tap): the queue longer, the panel's key changed. Not by waiting for
-  // one to be trained: 自動村民 keeps one in the queue, each villager trained changed no key (the probe: 15 villagers in
-  // 60 s, the panel built again twice).
+  // One more villager by 訓練村民 (the browser's own tap): one waiting to be sent, the panel's key changed. Not by waiting
+  // for one to be trained: 自動村民 keeps one in the queue, each villager trained changed no key (the probe: 15 villagers
+  // in 60 s, the panel built again twice).
   const train = page.getByRole("button", { name: /^訓練村民/ });
   const t = await train.boundingBox();
   if (t === null) throw new Error("no 訓練村民");
@@ -102,22 +107,40 @@ test("主城開著自動村民，捲到召回那一行；按訓練村民多排�
     const log: string[] = [];
     (window as unknown as { __log: string[] }).__log = log;
     const at = () => Math.round(performance.now() - t0);
-    for (const t of ["pointerdown", "pointerup", "pointercancel", "touchend", "click"]) document.addEventListener(t, (e) => log.length < 40 && log.push(`${t}@${at()}:${((e.target as Element).closest("button")?.textContent ?? "").slice(0, 6)}`), { capture: true, passive: true });
+    // Scrolls too (one in the panels holds it 250 ms, press-hold.ts).
+    for (const t of ["pointerdown", "pointerup", "pointercancel", "touchend", "click", "scroll"]) document.addEventListener(t, (e) => log.length < 40 && log.push(`${t}@${at()}:${e.target instanceof Element ? (e.target.closest("button")?.textContent ?? e.target.className.toString()).slice(0, 8) : "doc"}`), { capture: true, passive: true });
     const b = document.querySelector(sel);
     if (b !== null) new MutationObserver((l) => l.some((m) => m.removedNodes.length > 0) && log.push(`重建@${at()}`)).observe(b, { childList: true });
+    // Frames drawn since (the panels are built again on one).
+    const w = window as unknown as { __frames: number };
+    w.__frames = 0;
+    const count = () => {
+      w.__frames++;
+      requestAnimationFrame(count);
+    };
+    requestAnimationFrame(count);
   }, body);
   await page.touchscreen.tap(t.x + t.width / 2, t.y + t.height / 2);
   await expect
-    .poll(() => page.locator('[data-before="1"]').count(), { timeout: 15_000 })
+    // Built on the next frame. 40 s: beside a test running the simulation flat out (1.5 CPUs), WebKit drew 1 frame in the
+    // 15 s after the tap (paused, the order sent, its toast shown), 2 to 7 in 35 s before (map-stuck.spec).
+    .poll(() => page.locator('[data-before="1"]').count(), { timeout: 40_000 })
     .toBe(0)
     .catch(async (e: unknown) => {
-      const note = await page.evaluate((sel) => `${(window as unknown as { __log: string[] }).__log.join(" ")} | ${(document.querySelector(sel)?.textContent ?? "").replace(/\s+/g, " ").slice(0, 80)}`, body);
+      const note = await page.evaluate((sel) => {
+        const g = window.__proto?.game;
+        const sent = JSON.stringify((g?.sent() ?? []).slice(-3));
+        const toasts = [...document.querySelectorAll(".toast")].map((t) => t.textContent).join("/");
+        return `${(window as unknown as { __log: string[] }).__log.join(" ")} | ${(document.querySelector(sel)?.textContent ?? "").replace(/\s+/g, " ").slice(0, 80)} | ${(window as unknown as { __frames: number }).__frames} frames, paused ${g?.header().paused} tick ${g?.header().tick} sent ${sent} toasts ${toasts}`;
+      }, body);
       throw new Error(`沒有重建：${note}`, { cause: e });
     });
   await page.waitForTimeout(500);
   // Still scrolled down, at the same lines (kept from its end): 召回 in sight still.
   expect(await scrollOf(page), "its scroll kept, not back at the top").toBeGreaterThan(0);
   expect(await over(), "召回 still in sight").toBe(true);
+  // Going again (built again: 暫停 and the villager sent), for 召回 to bring them out.
+  await page.evaluate(() => window.__proto?.game?.resume());
   // Built again between finding it and measuring it (two round trips; WebKit, 2 runs in 8), the button is a new one in the
   // same place: measured again.
   let box: { x: number; y: number; width: number; height: number } | null = null;

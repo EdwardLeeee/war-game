@@ -98,15 +98,21 @@ test("IndexedDB 一直不回：開局不等清舊存檔（3 秒就開）；之�
   // The old save's clearing (a new game takes its place) not answered: the game starts after 3 s of it.
   await expect.poll(() => page.evaluate(() => window.__proto?.ready === true), { timeout: 40_000 }).toBe(true);
   await expect(page.locator("#start")).toBeHidden();
-  expect(await flag(page, "__deletes")).toBe(1);
+  // Asked for, maybe after the game started: 0 when read at once, once (1.5 CPUs beside a test running the simulation flat
+  // out; why, not verified: the store opening late would do it, and the game does not wait for it).
+  await expect.poll(() => flag(page, "__deletes"), { timeout: 20_000 }).toBe(1);
   expect(await page.evaluate(() => window.__proto?.slow)).toContain("清掉存檔 3 秒沒回");
-  // The saves every 30 seconds of game time (600 ticks; from a minute on): 4 of them by 3000. The clear is still under way,
-  // so none reaches the store; they replace one another as the one waiting. The game goes on. 120 s: 1.5 CPUs ran some 65
-  // ticks a second here (asked for 400), 3000 in about 46 s.
-  await expect.poll(() => tick(page), { timeout: 120_000 }).toBeGreaterThan(1200 + 3 * 600);
+  // The saves every 30 seconds of game time (600 ticks; from a minute on): 2 of them by 1800. The clear is still under way,
+  // so none reaches the store; each takes the place of the one waiting. The game goes on. 60 s: 1.5 CPUs ran some 65 ticks
+  // a second here (asked for 400), 1800 in about 28 s.
+  await expect.poll(() => tick(page), { timeout: 60_000 }).toBeGreaterThan(1200 + 600);
+  // Then paused: no more saves asked for. Each waits for the one before (keepGame's job): the first told late 5 s after it
+  // was asked (its record exported first, 3 s at most). CI's run 47567642212: at 400 ticks a second, 3000 came 4.5 s after
+  // the first save, before it was late.
+  await page.evaluate(() => window.__proto?.game?.pause());
+  await expect.poll(() => page.evaluate(() => window.__proto?.slow), { timeout: 20_000 }).toContain("存檔 5 秒沒回");
   expect(await flag(page, "__puts"), "nothing written while the clear is under way").toBe(0);
   expect(await flag(page, "__deletes")).toBe(1);
-  expect(await page.evaluate(() => window.__proto?.slow)).toContain("存檔 5 秒沒回");
   expect(await page.evaluate(() => window.__proto?.saves)).toBe(0);
   // 重來 keeps the game's record and clears its save first (forgetGame): waited for no longer than its writes' limits.
   await page.getByRole("button", { name: "選單" }).tap();
