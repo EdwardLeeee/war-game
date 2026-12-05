@@ -6,6 +6,7 @@
 
 import type { Camera } from "../camera/camera.ts";
 import { around, type Box, edgeArrows, type EdgeArrow, placeTags, tappedItem, type TagItem, type TagPlace } from "./enter-tags.ts";
+import { pressHeld } from "./hud/press-hold.ts";
 import { uiZoom } from "./ui-scale.ts";
 
 /** A place to go into, as Game keeps it. */
@@ -61,6 +62,8 @@ const box = (r: DOMRect): Box => ({ x: r.left, y: r.top, w: r.width, h: r.height
 export class EnterLayer {
   private readonly root: HTMLElement;
   private readonly lines: SVGSVGElement;
+  /** Places given under a finger on a button, set once it lifts (setPlaces). */
+  private waiting: readonly EnterPlace[] | null = null;
   private readonly hud: HTMLElement;
   private readonly onArrow: (id: string) => void;
   private readonly shown = new Map<string, Shown>();
@@ -86,8 +89,21 @@ export class EnterLayer {
     hud.prepend(this.root);
   }
 
-  /** The places now (it changes when a soldier falls or a place fills up). */
+  /**
+   * The places now (it changes when a soldier falls or a place fills up). Under a finger on a button (press-hold.ts), kept
+   * till it lifts: no tag made or taken out then (mobile's run 47536927748: 取消進駐's click never came, this layer's
+   * nodes made again under the finger; iOS's content change observer, not verified).
+   */
   setPlaces(places: readonly EnterPlace[]): void {
+    if (pressHeld()) {
+      this.waiting = places;
+      return;
+    }
+    this.waiting = null;
+    this.apply(places);
+  }
+
+  private apply(places: readonly EnterPlace[]): void {
     const seen = new Set(places.map((p) => p.id));
     for (const [id, s] of this.shown) {
       if (seen.has(id)) continue;
@@ -140,7 +156,8 @@ export class EnterLayer {
 
   close(): void {
     this.root.hidden = true;
-    this.setPlaces([]);
+    this.waiting = null;
+    this.apply([]);
     for (const a of this.arrows) a.el.remove();
     this.arrows = [];
   }
@@ -180,6 +197,12 @@ export class EnterLayer {
 
   /** Every frame while picking: the rings on the screen, and the tags where they belong. */
   frame(now: number, camera: Camera, squad: readonly [number, number]): void {
+    const held = pressHeld();
+    if (!held && this.waiting !== null) {
+      const places = this.waiting;
+      this.waiting = null;
+      this.apply(places);
+    }
     this.measure(now);
     for (const s of this.shown.values()) {
       const pts = s.place.corners.map((c) => camera.worldToScreen(c.x, c.y));
@@ -203,7 +226,8 @@ export class EnterLayer {
       this.movedAt = now;
     }
     const resting = now - this.movedAt >= REST_MS;
-    if (this.dirty || (resting && this.movedAt !== 0)) {
+    // Under a finger on a button: laid out once it lifts (layout takes the edge arrows out and makes them again).
+    if (!held && (this.dirty || (resting && this.movedAt !== 0))) {
       this.layout(squad);
       this.movedAt = 0;
       this.dirty = false;

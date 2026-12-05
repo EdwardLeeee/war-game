@@ -437,6 +437,9 @@ function keepGame(g: Game, why: KeepWhy): Promise<void> {
   return k.job;
 }
 
+/** What a game that ended still had to do (its record, its save cleared: forgetGame at game_over), by game. */
+const ending = new WeakMap<Game, Promise<void>>();
+
 /** The game is over, or another takes its place: its record as above, then no 繼續上一局 for it. */
 function forgetGame(g: Game, why: "end" | "restart"): Promise<void> {
   const k = keptOf(g);
@@ -532,7 +535,9 @@ document.addEventListener("visibilitychange", () => {
 });
 void checkVersion();
 $("start-game").addEventListener("click", () => {
-  void (game === null ? newGame(params.scenario ?? "standard") : continueGame()).catch(loadFailed);
+  // A game that ended is not gone on (ceo 2026-12-06): 開始 is a new one, also while it is still being let go (endOver).
+  const playing = game !== null && game.over === null;
+  void (playing ? continueGame() : newGame(params.scenario ?? "standard")).catch(loadFailed);
 });
 $("restart-game").addEventListener("click", () => {
   void newGame().catch(loadFailed);
@@ -618,7 +623,7 @@ async function newGame(scenario: ScenarioName = "standard", measure = false, var
     groundCache: params.groundCache,
     groundCacheSwitched: groundCacheSwitched,
     life,
-    ended: () => void forgetGame(g, "end"),
+    ended: () => void ending.set(g, forgetGame(g, "end")),
     build: __SIM_BUILD__,
     minute: () => void keepGame(g, "minute"),
   });
@@ -771,7 +776,7 @@ function stopLoading(): void {
 }
 
 /** The start screen as when the page opened: 開始, and 繼續上一局 if a game is kept. */
-function freshStart(): void {
+function freshStart(saved = true): void {
   hook.screen = "start";
   hook.ready = false;
   $("difficulty-note").hidden = true;
@@ -780,7 +785,25 @@ function freshStart(): void {
   $("restart-game").hidden = true;
   $("start").classList.remove("over-battle");
   $("start").hidden = false;
-  void showSaved();
+  // 繼續上一局: looked for now, or by the caller once its game is gone (endOver).
+  if (saved) void showSaved();
+}
+
+/**
+ * 回開局畫面 after the game ended (won, lost, given up; ceo 2026-12-06): the start screen as when the page opened, no
+ * 繼續這局 (it went back to the game over, stopped). The game goes once its record is kept and its save cleared (forgetGame
+ * at game_over; its log comes from the game itself); only then is 繼續上一局 looked for, so the ended one is never offered.
+ */
+function endOver(g: Game): void {
+  freshStart(false);
+  void (ending.get(g) ?? keptOf(g).job).then(() => {
+    // 開始 or 重來 meanwhile: newGame let it go.
+    if (game !== g) return;
+    g.destroy();
+    game = null;
+    hook.game = undefined;
+    void showSaved();
+  });
 }
 
 /**
@@ -1039,7 +1062,8 @@ const life: HudLifecycle = {
   restart: () => void newGame().catch(loadFailed),
   // 新手教學's 回開局畫面 (the result's, the menu's): the tutorial over.
   // 新手教學's and 量測's: their game gone, 繼續上一局 offered again (ceo 2026-11-24).
-  toStart: () => (isSideGame(game) ? endTutorial("start") : showStart()),
+  // A game that ended (won, lost, given up): no game in progress any more (ceo 2026-12-06).
+  toStart: () => (isSideGame(game) ? endTutorial("start") : game !== null && game.over !== null ? endOver(game) : showStart()),
   tutorial: () => startTutorial(),
   perf: (k) => void (k === "battle" ? newGame(BATTLE.scenario, true, null, true) : newGame(k, true)).catch(loadFailed),
 };
@@ -1160,7 +1184,7 @@ async function resumeGame(saved: SavedGame): Promise<void> {
     groundCache: params.groundCache,
     groundCacheSwitched: groundCacheSwitched,
     life,
-    ended: () => void forgetGame(g, "end"),
+    ended: () => void ending.set(g, forgetGame(g, "end")),
     build: __SIM_BUILD__,
     minute: () => void keepGame(g, "minute"),
     resume: saved,

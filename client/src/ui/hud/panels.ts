@@ -55,6 +55,8 @@ export interface PanelHost {
   pending(): PendingOrders;
   /** The game is paused (orders wait for 繼續). */
   paused(): boolean;
+  /** A finger or the mouse on these panels, its click still to come, or a scroll in them going on (press-hold.ts). */
+  pressHeld(): boolean;
   mode(): Mode;
   command(cmd: CommandBody): void;
   setMode(mode: Mode): void;
@@ -414,6 +416,12 @@ function meaning(e: HTMLElement, text: string): void {
 
 // --- selection info ---------------------------------------------------------------------
 
+/** What a panel's key shows: before its first 「|」 (the rest changes as it goes). */
+function subjectOf(key: string): string {
+  const bar = key.indexOf("|");
+  return bar < 0 ? key : key.slice(0, bar);
+}
+
 export class SelectionInfo {
   /**
    * The panel: its ✕ on the frame, what it shows in `el` inside it, which scrolls when it is taller
@@ -425,6 +433,8 @@ export class SelectionInfo {
   private readonly host: PanelHost;
   private key = "";
   private updaters: Updater[] = [];
+  /** Where ⌄'s smooth scroll goes, and when it was pressed: built again on its way, the panel scrolls there, not short. */
+  private goal = { top: 0, at: Number.NEGATIVE_INFINITY };
   /** 收起 of the panel built (a second tap on a group button folds it with no rebuild). */
   private foldButton: HTMLButtonElement | null = null;
   /** 正式介面 (R6-14 to R6-17): the panel and its buttons in the interface's look. */
@@ -455,7 +465,9 @@ export class SelectionInfo {
       this.down.appendChild(icon("unfold"));
       this.down.addEventListener("click", () => {
         const row = this.el.querySelector<HTMLElement>(".group-grid > *, .order-meaning, .sel-chips");
-        this.el.scrollBy({ top: (row?.getBoundingClientRect().height ?? 40) + 6, behavior: "smooth" });
+        const by = (row?.getBoundingClientRect().height ?? 40) + 6;
+        this.goal = { top: this.el.scrollTop + by, at: performance.now() };
+        this.el.scrollBy({ top: by, behavior: "smooth" });
       });
     }
     // Scrolled (正式介面): the title line kept at the top takes a ground of its own (ui/r6.css).
@@ -613,7 +625,17 @@ export class SelectionInfo {
     if (view === null || snap === undefined) return;
     const key = this.keyFor(view);
     const barMode = this.bar !== null && (key.startsWith("u:") || key.startsWith("g:") || key.startsWith("i:unit:"));
-    if (key !== this.key) {
+    // The same thing shown, only what changes in it changed: not under a finger (its button would go, no click), and its
+    // scroll kept. Another selection: at once, from the top.
+    const same = key !== this.key && subjectOf(key) === subjectOf(this.key);
+    const held = same && this.host.pressHeld();
+    // Scrolled down, how far from its end (the same lines in sight once all is in again: the updaters' lines, the ⌄ row
+    // under it, placeDown). From the end: what changes is above them (the queue's line comes and goes with 自動村民), a
+    // scrollTop kept took 召回 under the ⌄ row (2 runs in 6, 2026-12-06).
+    let fromEnd: number | null = null;
+    if (key !== this.key && !held) {
+      const top = same ? Math.max(this.el.scrollTop, this.scrollGoal()) : 0;
+      if (top > 0) fromEnd = this.el.scrollHeight - top;
       // Another selection: a queue line kept for the one before is not kept any more.
       if (this.queueHeld !== null && !key.startsWith(`b:${this.queueHeld}:`)) this.queueHeld = null;
       this.key = key;
@@ -628,7 +650,8 @@ export class SelectionInfo {
       this.frame.hidden = key === "none";
       if (key !== "none") this.build(view, barMode);
     }
-    for (const u of this.updaters) u();
+    // Held, the panel as it was built (its updaters read what it was built for).
+    if (!held) for (const u of this.updaters) u();
     if (this.bar !== null) {
       const ids = barMode ? this.barUnits(view) : [];
       const kinds = [...new Set(ids.map((id) => view.unitType(id)))].sort((a, b) => a - b).join(".");
@@ -660,6 +683,10 @@ export class SelectionInfo {
     // The fade over the panel (a new build may have emptied it: frame.replaceChildren), the ⌄ out of what scrolls.
     if (this.more !== null && this.more.parentElement !== this.frame) this.frame.appendChild(this.more);
     this.placeDown();
+    if (fromEnd !== null) {
+      this.el.scrollTop = Math.max(1, this.el.scrollHeight - fromEnd);
+      this.frame.classList.toggle("scrolled", this.el.scrollTop > 0);
+    }
     this.showMore();
   }
 
@@ -842,6 +869,16 @@ export class SelectionInfo {
     }
   }
 
+  /** ⌄'s scroll still on its way (a second after the press at most), else 0. */
+  private scrollGoal(): number {
+    return performance.now() - this.goal.at < 1000 ? this.goal.top : 0;
+  }
+
+  /**
+   * The panel's key: what it shows (before 「|」: the building and whether it is built, the town and whose) and what of it
+   * changes as it goes (after: the queue, 暫停, the trains not in yet, 經濟分配, 預留). Either changed, it is built again;
+   * only the second, it keeps its scroll, and not while a finger is on it (ceo 2026-12-06, A).
+   */
   private keyFor(view: GameView): string {
     const sel = view.selection;
     const group = this.host.groupView();
@@ -853,13 +890,13 @@ export class SelectionInfo {
       const pending = this.host.pending();
       const eco = pending.eco();
       const waiting = `${this.host.paused() ? 1 : 0}:${pending.trains(sel.building).length}:${eco === null ? "" : `${eco.food},${eco.wood},${eco.gold},${eco.on}`}`;
-      return o < 0 || b === undefined ? "none" : `b:${sel.building}:${b[o + B.queueLength]}:${b[o + B.progress] >= 1000 ? 1 : 0}:${waiting}:${this.host.reserveRaised() ? "r" : ""}`;
+      return o < 0 || b === undefined ? "none" : `b:${sel.building}:${b[o + B.progress] >= 1000 ? 1 : 0}|${b[o + B.queueLength]}:${waiting}:${this.host.reserveRaised() ? "r" : ""}`;
     }
     const p = view.inspected;
     if (p !== null) {
       if (p.kind === "town") {
         const o = view.townRow(p.id);
-        return `t:${p.id}:${o < 0 ? -1 : view.curr?.snap.towns[o + T.state]}:${o < 0 ? -1 : view.curr?.snap.towns[o + T.owner]}:${this.host.paused() ? 1 : 0}:${this.host.pending().townChoice(p.id) ?? ""}:${this.host.governWaiting(p.id) ? "w" : ""}`;
+        return `t:${p.id}:${o < 0 ? -1 : view.curr?.snap.towns[o + T.state]}:${o < 0 ? -1 : view.curr?.snap.towns[o + T.owner]}|${this.host.paused() ? 1 : 0}:${this.host.pending().townChoice(p.id) ?? ""}:${this.host.governWaiting(p.id) ? "w" : ""}`;
       }
       return `i:${p.kind}:${p.id}`;
     }
@@ -1742,6 +1779,8 @@ export class CommandArea {
   private page: "main" | "build" = "main";
   /** What is selected; a new selection goes back to the first page. */
   private ident = "";
+  /** What the buttons built act on: the selection, the page, the mode (update). */
+  private subject = "";
 
   constructor(parent: HTMLElement, host: PanelHost) {
     this.host = host;
@@ -1807,12 +1846,19 @@ export class CommandArea {
     // another soldier of the same kind needs buttons of his own.
     // On the 建造 page, what each building still needs (round 7's `requires`).
     const needs = this.page === "build" ? BUILDABLE.map((t) => missingFor(view.rules, t, view.ownFinishedTypes()).join(".")).join("/") : "";
-    const key = `${ident}|${this.keyFor(view)}|${this.page}|${this.host.mode()}|${needs}`;
-    if (key === this.key) {
+    // What the buttons act on (the selection, the page, the mode) before 「|」; what of it changes as it goes after (their
+    // orders and stances, a building's queue…): only that changed, not under a finger, its scroll kept (ceo 2026-12-06, A;
+    // press-hold.ts).
+    const subject = `${ident}|${this.page}|${this.host.mode()}`;
+    const key = `${subject}|${this.keyFor(view)}|${needs}`;
+    const same = key !== this.key && subject === this.subject;
+    if (key === this.key || (same && this.host.pressHeld())) {
       if (this.page === "build" && `${innerWidth}x${innerHeight}` !== this.fitSize) this.fitBuildPage();
       this.placeKeys();
       return;
     }
+    const keep = same ? this.el.scrollTop : 0;
+    this.subject = subject;
     this.key = key;
     this.el.replaceChildren();
     this.morePop = this.moreBtn = null;
@@ -1821,6 +1867,7 @@ export class CommandArea {
     this.fitBuildPage();
     this.keysAt = "";
     this.placeKeys();
+    if (keep > 0) this.el.scrollTop = keep;
     // Which selection these buttons act on (tests wait for it after selecting by hand).
     this.el.dataset.selection = view.selection.units.join(",");
   }
@@ -2169,6 +2216,7 @@ export class CommandArea {
   private setPage(page: "main" | "build"): void {
     this.page = page;
     this.key = "";
+    this.subject = "";
     this.update();
   }
 }
