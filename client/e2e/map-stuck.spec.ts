@@ -32,7 +32,9 @@ test("模擬一直不回：準備地圖 35 秒後顯示載入失敗、在等什�
   const text = page.locator("#continue-progress-text");
   await expect(text).toHaveText("載入中：準備地圖", { timeout: 30_000 });
   // 35 s (main.ts MAP_LIMIT_MS) from 準備地圖; 準備地圖 waits no longer than that.
-  await expect(text).toHaveText("載入失敗：準備地圖超過 35 秒，在等模擬回第一個畫面", { timeout: 60_000 });
+  // What had come: the Worker's answer, its first snapshot, the frames run (they go on: the frame loop is not what waits).
+  await expect(text).toHaveText(/^載入失敗：準備地圖超過 35 秒，在等模擬回第一個畫面（模擬沒回、第一個畫面沒到、畫了 [1-9]\d* 次）$/, { timeout: 60_000 });
+  expect(await page.evaluate(() => window.__proto?.slow.at(-1))).toMatch(/^準備地圖超過 35 秒，在等模擬回第一個畫面（模擬沒回/);
   await expect(page.locator("#continue-retry")).toBeVisible();
   await expect(page.locator("#continue-cancel")).toHaveText("回開局畫面");
   expect(await page.evaluate(() => window.__proto?.game === undefined), "the stuck game taken down").toBe(true);
@@ -42,7 +44,8 @@ test("模擬一直不回：準備地圖 35 秒後顯示載入失敗、在等什�
   await page.waitForFunction(() => window.__proto?.ready === true && window.__proto.screen === "battle", null, { timeout: 30_000 });
   await expect(page.locator("#start")).toBeHidden();
   await expect.poll(() => tick(page)).toBeGreaterThan(0);
-  expect(errors).toEqual(["Error: 準備地圖超過 35 秒，在等模擬回第一個畫面"]);
+  expect(errors).toHaveLength(1);
+  expect(errors[0]).toMatch(/^Error: 準備地圖超過 35 秒，在等模擬回第一個畫面（模擬沒回、第一個畫面沒到、畫了 \d+ 次）$/);
 });
 
 test("IndexedDB 一直不回：開局不等清舊存檔（3 秒就開）；之後每 30 秒的存檔只留一筆在等，遊戲照跑；重來也不會卡住", async ({ page }) => {

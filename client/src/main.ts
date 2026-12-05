@@ -643,7 +643,7 @@ async function newGame(scenario: ScenarioName = "standard", measure = false, var
   // 新手教學 (R25): 自動村民 paused before the first snapshot (core 2026-11-15: they would eat the food 5 spearmen need).
   if (tutorial) g.autoArmy.villagersPaused = true;
   g.start();
-  watch.on("模擬回第一個畫面");
+  watch.on("模擬回第一個畫面", () => g.loadState());
   await g.whenReady();
   // The battlefield drawn once behind the start screen, then shown (not a black screen while its pictures go up).
   watch.on("第一個畫面畫出來");
@@ -719,18 +719,23 @@ const MAP_WATCH_STEP_MS = 500;
  * 準備地圖's limit (MAP_LIMIT_MS) for this load, counted while the page is in front (front-clock.ts: hidden, its frames
  * and its load stop; that is no load stuck): `on` says what it waits for now, `done` once it waits no more.
  */
-function mapWatch(load: Loading): { on: (what: string) => void; done: () => void } {
+function mapWatch(load: Loading): { on: (what: string, state?: () => string) => void; done: () => void } {
   let what = "";
+  let state: (() => string) | undefined;
   const clock = new FrontClock(performance.now(), 2 * MAP_WATCH_STEP_MS);
   const timer = window.setInterval(() => {
     if (loading !== load || load.stopped) return window.clearInterval(timer);
     if (clock.step(performance.now(), document.visibilityState === "visible") < MAP_LIMIT_MS) return;
     window.clearInterval(timer);
-    loadFailed(new Error(`準備地圖超過 ${MAP_LIMIT_MS / 1000} 秒，在等${what}`));
+    const why = `準備地圖超過 ${MAP_LIMIT_MS / 1000} 秒，在等${what}${state === undefined ? "" : `（${state()}）`}`;
+    // In 走一遍's line too (hook.slow): the card's words go with the load's retry.
+    slowNote(why);
+    loadFailed(new Error(why));
   }, MAP_WATCH_STEP_MS);
   return {
-    on: (w) => {
+    on: (w, s) => {
       what = w;
+      state = s;
     },
     done: () => window.clearInterval(timer),
   };
