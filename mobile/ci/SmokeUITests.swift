@@ -82,7 +82,36 @@ final class SmokeUITests: XCTestCase {
             print(String(format: "SMOKE %6.1fs WARNING: %@ (at %lld)", Date().timeIntervalSince(t0), String(d.prefix(140)), epochMs()))
             return
         }
+        if tapping && d.contains("Timed out while synthesizing event") {
+            tapTimeouts += 1
+            print(String(format: "SMOKE %6.1fs WARNING: %@ (at %lld)", Date().timeIntervalSince(t0), String(d.prefix(140)), epochMs()))
+            return
+        }
         super.record(issue)
+    }
+
+    /// In tapAgain() before its last try: XCUITest's "Timed out while synthesizing event" let pass
+    /// (the app too busy to take the tap: run 47544753165's 知道了, the game just opened, 43 s).
+    private var tapping = false
+    private var tapTimeouts = 0
+
+    /// e.tap() that one "Timed out while synthesizing event" does not end: if `e` is still there
+    /// after it, tapped again, three tries in all (gone: the tap went in); the last try's failure
+    /// is XCTest's as ever.
+    private func tapAgain(_ e: XCUIElement, _ name: String) {
+        for attempt in 1 ... 3 {
+            let before = tapTimeouts
+            tapping = attempt < 3
+            e.tap()
+            tapping = false
+            if tapTimeouts == before { return }
+            sleep(3)
+            if !waitLong(e, timeout: 2) {
+                log("tap \(name) \(attempt): the event timed out, and \(name) is gone (the tap went in)")
+                return
+            }
+            log("tap \(name) \(attempt): the event timed out, \(name) still there; again")
+        }
     }
 
     /// app.terminate() that one "Failed to terminate" does not end: the app's state read, and
@@ -201,7 +230,7 @@ final class SmokeUITests: XCTestCase {
             let ok = app.buttons["知道了"].firstMatch
             if ok.exists && ok.isHittable {
                 shot("dialog-\(Int(Date().timeIntervalSince(t0)))s")
-                ok.tap()
+                tapAgain(ok, "知道了")
                 log("closed a 知道了 dialog")
             }
             if let s = gameSeconds() {
@@ -735,7 +764,7 @@ final class SmokeUITests: XCTestCase {
         start.tap()
         log("tapped 開始")
         let ok = app.buttons["知道了"].firstMatch
-        if waitLong(ok, timeout: 240) { ok.tap() }
+        if waitLong(ok, timeout: 240) { tapAgain(ok, "知道了") }
         let early = waitForGameTime(70, timeout: 300)
         if early < 70 { throw stop("the game time never passed 1:10 (last seen \(early) s)") }
 
@@ -832,7 +861,7 @@ final class SmokeUITests: XCTestCase {
         if waitLong(ok, timeout: 240) {
             hintAfter = Date().timeIntervalSince(tapped)
             shot("02-town-hint")
-            ok.tap()
+            tapAgain(ok, "知道了")
             log(String(format: "closed 開局提示 (it came %.1f s after 開始)", hintAfter))
         } else {
             log("no 開局提示 within 240 s")
