@@ -66,7 +66,7 @@ export function gatherAt(c: ReachCells, nodes: readonly ReachNode[], node: numbe
   return best?.id ?? null;
 }
 
-const WHAT: Record<number, string> = { [NodeKind.Tree]: "這棵樹", [NodeKind.GoldMine]: "這座金礦", [NodeKind.Berries]: "這叢野果", [NodeKind.CrystalVein]: "這條晶脈" };
+const WHAT: Record<number, string> = { [NodeKind.Tree]: "這棵樹", [NodeKind.GoldMine]: "這座金礦", [NodeKind.Berries]: "這叢野果" };
 
 /** What the page says: sent to one beside it, or nowhere. */
 export function enclosedText(kind: number, elsewhere: boolean): string {

@@ -199,7 +199,7 @@ export const fpsOf = (a: AtlasJson, anim: string): number => a.anims[anim]?.fps 
 
 /** What a node or building a farmer works at is, for its work animation. */
 export type WorkKind = "chop" | "mine" | "farm" | null;
-export const workOfNode = (kind: number): WorkKind => (kind === NodeKind.Tree ? "chop" : kind === NodeKind.GoldMine || kind === NodeKind.CrystalVein ? "mine" : kind === NodeKind.Berries ? "farm" : null);
+export const workOfNode = (kind: number): WorkKind => (kind === NodeKind.Tree ? "chop" : kind === NodeKind.GoldMine ? "mine" : kind === NodeKind.Berries ? "farm" : null);
 
 /**
  * The animation for a unit's action (spec section 7). `work`: what a gathering farmer works at

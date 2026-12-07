@@ -105,9 +105,9 @@ import { GameView } from "../view/view.ts";
 import { ArmyBook, type ArmyUnit, groupWantMax, inTown, isSoldier, mostlyLoose, movedText, RECRUIT_MESSAGE_TICKS, redirects, type TownArea } from "./army.ts";
 import { MILITIA_WARNING, militiaTownNear } from "./militia.ts";
 import { enclosedText, gatherAt, reachable, type ReachCells, type ReachNode } from "./reach.ts";
-import { crystalSentText, type Depot, type DepotFarm, type DepotNode, DEPOT_RESOURCES, DEPOT_WORD, depotFor, panelResources, pickToSend, pickToTake, ratioCounts, sendTarget, shiftRatio, shortest, takeTarget, type Worker, workersAt } from "./depot.ts";
+import { type Depot, type DepotFarm, type DepotNode, DEPOT_RESOURCES, DEPOT_WORD, panelResources, pickToSend, pickToTake, ratioCounts, sendTarget, shiftRatio, shortest, takeTarget, type Worker, workersAt } from "./depot.ts";
 import { type DispatchPool, dispatchCount, dispatchPool, NODE_RESOURCE, RESOURCE_WORD, type Villager } from "./dispatch.ts";
-import { autoTrainBuildings, features, garrisonTypes, hasCrystal, holdsOf, outpostHide, outpostSlots } from "./features.ts";
+import { autoTrainBuildings, features, garrisonTypes, holdsOf, outpostHide, outpostSlots } from "./features.ts";
 import { stoneOf } from "./siege.ts";
 import { Charges } from "./follow.ts";
 import { SentStances } from "./stances.ts";
@@ -564,9 +564,9 @@ export class Game implements GestureHost {
   }
 
   /**
-   * 開局提示 (D-044): where crystal comes from and the small town to take nearest our main city,
-   * worked out from the map and what we know of its towns (選單 → 魔晶怎麼拿 opens it in the
-   * middle of a game too). The game waits while the player reads, and goes on when it closes.
+   * 開局提示 (D-044): what the towns give and the small town to take nearest our main city,
+   * worked out from the map and what we know of its towns. The game waits while the player reads,
+   * and goes on when it closes.
    */
   showTownHint(): void {
     const view = this.view;
@@ -580,7 +580,7 @@ export class Game implements GestureHost {
     this.pause();
     this.hud.openTownHint(
       // Directions as the camera shows the map (D-132).
-      townHintLines(town, home, hint?.passed ?? false, features(view.rules).plunderOnce, view.projection, hasCrystal(view.rules) ? null : townGivesLines(view.rules.towns)),
+      townHintLines(town, home, townGivesLines(view.rules.towns), hint?.passed ?? false, view.projection),
       town === null ? null : { id: town.id, cx: town.cellX, cy: town.cellY, radius: town.radius },
       () => {
         if (town !== null) this.camera?.centerOn((town.cellX + 0.5) * TILE_PX, (town.cellY + 0.5) * TILE_PX);
@@ -1650,10 +1650,10 @@ export class Game implements GestureHost {
       this.autoHouseBlock = block;
       return;
     }
-    // Gathering (crystal aside: not the economy's) and not sent there by hand.
+    // Gathering and not sent there by hand.
     const handPicked = new Set<number>();
     for (let o = 0; o < u.length; o += UNIT_STRIDE) if ((u[o + UnitField.flags] & UnitFlag.HandPicked) !== 0) handPicked.add(u[o + UnitField.id]);
-    const gatherers: Gatherer[] = this.villagers().filter((v) => v.gathers !== null && v.gathers !== Resource.Crystal && !v.idle && !handPicked.has(v.id));
+    const gatherers: Gatherer[] = this.villagers().filter((v) => v.gathers !== null && !v.idle && !handPicked.has(v.id));
     const builder = pickBuilder(gatherers, city);
     const towns: TownGround[] = [];
     for (const town of view.knownTowns.values()) towns.push(view.castleBox(town) ?? { cx: town.cellX + 0.5, cy: town.cellY + 0.5, r: town.radius });
@@ -2050,7 +2050,7 @@ export class Game implements GestureHost {
     const o = view?.buildingRow(building) ?? -1;
     const b = view?.curr?.snap.buildings;
     if (view === null || d === undefined || o < 0 || b === undefined) return [];
-    return panelResources(b[o + BuildingField.type], d.accepts, hasCrystal(view.rules));
+    return panelResources(b[o + BuildingField.type], d.accepts);
   }
 
   /** How many of our villagers bring `resource` back to this building (D-066). */
@@ -2182,15 +2182,7 @@ export class Game implements GestureHost {
     // 經濟分配 one villager's share toward this resource (A2): from the one he gathered, or idle, the one shortest.
     const who = workers.find((w) => w.id === id);
     const from = who?.gathers !== null && who?.gathers !== undefined ? who.gathers : shortest(this.ratioNow(), workers, resource);
-    const eco = resource === Resource.Crystal ? "" : this.shiftEco(from, resource, workers);
-    if (resource === Resource.Crystal && "node" in to) {
-      // The vein may be nearer the main city: the crystal goes there and the mine's count stays (ceo 2026-10-20).
-      const row = view.nodes.get(to.node);
-      const goesTo = row === undefined ? null : depotFor({ x: row[NodeField.cellX] + 0.5, y: row[NodeField.cellY] + 0.5 }, resource, this.depots());
-      const go = goesTo === null ? -1 : view.buildingRow(goesTo);
-      this.depotSay(building, crystalSentText(building, goesTo, go < 0 ? "建築" : (BUILDING_NAME[b[go + BuildingField.type]] ?? "建築")), "ok");
-      return;
-    }
+    const eco = this.shiftEco(from, resource, workers);
     this.depotSay(building, `派 1 名村民去${"farm" in to ? "種田" : `採${RESOURCE_WORD[resource] ?? ""}`}${eco}`);
   }
 
@@ -3970,7 +3962,7 @@ export class Game implements GestureHost {
     switch (p.kind) {
       case "node": {
         const row = view.nodes.get(p.id);
-        const res = ["木", "金", "糧", "魔晶"][p.type] ?? "";
+        const res = ["木", "金", "糧"][p.type] ?? "";
         return `${NODE_NAME[p.type] ?? "資源"}（${res}）剩 ${row?.[NodeField.amount] ?? "?"}：下面可以派村民過來`;
       }
       case "unit":
@@ -4207,7 +4199,6 @@ export class Game implements GestureHost {
       townCount: (view.map.mode ?? "fixed") === "fixed" ? view.map.towns.length : null,
       cities: [city(0), city(1)],
       mapSize: view.map.size,
-      crystal: hasCrystal(view.rules),
       projection: view.projection,
       mapLabel: MAP_LABEL[this.options.map] ?? "",
     };

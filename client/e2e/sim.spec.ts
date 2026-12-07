@@ -570,13 +570,13 @@ async function tapBuilding(page: Page, b: Building): Promise<void> {
   throw new Error(`no cell of building ${b.id} to tap`);
 }
 
-/** Whom ＋ should send (src/game/depot.ts): idle first, then those gathering another resource (not the vein), nearest to the building. */
+/** Whom ＋ should send (src/game/depot.ts): idle first, then those gathering another resource, nearest to the building. */
 function expectedPick(list: Awaited<ReturnType<typeof farmers>>, kindOf: Map<number, number>, b: Building, kind: number): number | null {
   const near = (a: { fx: number; fy: number; id: number }, c: { fx: number; fy: number; id: number }) => toFootprint({ x: a.fx, y: a.fy }, b) - toFootprint({ x: c.fx, y: c.fy }, b) || a.id - c.id;
   const free = list.filter((f) => f.order !== 5 && f.order !== 6);
   const idle = free.filter((f) => f.order === 0).sort(near);
   if (idle.length > 0) return idle[0].id;
-  const others = free.filter((f) => f.order === 4 && kindOf.has(f.target) && kindOf.get(f.target) !== kind && kindOf.get(f.target) !== 3).sort(near);
+  const others = free.filter((f) => f.order === 4 && kindOf.has(f.target) && kindOf.get(f.target) !== kind).sort(near);
   return others[0]?.id ?? null;
 }
 

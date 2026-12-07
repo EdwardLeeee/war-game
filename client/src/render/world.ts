@@ -1149,7 +1149,7 @@ export class WorldRenderer {
     this.nodesVersion = this.view.nodesVersion;
     const ids = first ? [...this.view.nodes.keys()] : [...this.view.nodesChanged];
     this.view.nodesChanged.clear();
-    // From the atlases (art-v2 on): trees, mines, berries, veins and what is left of them.
+    // From the atlases (art-v2 on): trees, mines, berries and what is left of them.
     if (this.artStructures?.drawsNodes === true) {
       this.artStructures.drawNodes(ids);
       return;

@@ -70,7 +70,6 @@ export const NODE_NAME: Record<number, string> = {
   [NodeKind.Tree]: "樹林",
   [NodeKind.GoldMine]: "金礦",
   [NodeKind.Berries]: "野果",
-  [NodeKind.CrystalVein]: "晶脈",
 };
 
 export const ACTION_NAME: Record<number, string> = {
@@ -108,7 +107,6 @@ export function costText(c: { food: number; wood: number; gold: number; crystal:
   if (c.food > 0) parts.push(`糧${c.food}`);
   if (c.wood > 0) parts.push(`木${c.wood}`);
   if (c.gold > 0) parts.push(`金${c.gold}`);
-  if (c.crystal > 0) parts.push(`晶${c.crystal}`);
   return parts.length > 0 ? parts.join(" ") : "免費";
 }
 
@@ -119,7 +117,7 @@ export function clock(ticks: number, tps = TICKS_PER_SECOND): string {
 }
 
 /**
- * 資源列 (D-135: without crystal, `crystal` false): resources, population and, last, the game time (ceo 2026-10-03: the player plays by
+ * 資源列 (D-135: 糧 木 金, no crystal): resources, population and, last, the game time (ceo 2026-10-03: the player plays by
  * the clock, "第 7 分帶 6 名兵去搶小鎮"). Ticks, so it stands still while paused and shows game
  * time at every speed. Population counts the units in training too, as the simulation does
  * when it decides whether another one fits (D-050: 「人口數顯示包含訓練中的人口，不然常常忽略掉」),
@@ -127,10 +125,9 @@ export function clock(ticks: number, tps = TICKS_PER_SECOND): string {
  * The lines from widest to narrowest, for the first that fits: then without 時間, then
  * without the units in training.
  */
-export function resourceLine(h: ArrayLike<number>, training = 0, crystal = true): string[] {
+export function resourceLine(h: ArrayLike<number>, training = 0): string[] {
   const pop = `人口 ${h[H.population] + training}/${h[H.populationCap]}`;
-  // D-135: without crystal, 糧 木 金 only.
-  const res = `糧 ${h[H.food]}　木 ${h[H.wood]}　金 ${h[H.gold]}${crystal ? `　晶 ${h[H.crystal]}` : ""}　${pop}`;
+  const res = `糧 ${h[H.food]}　木 ${h[H.wood]}　金 ${h[H.gold]}　${pop}`;
   const inTraining = training > 0 ? `（訓練中 ${training}）` : "";
   const time = clock(h[H.tick]);
   return [`${res}${inTraining}　時間 ${time}`, `${res}${inTraining}　${time}`, `${res}　${time}`];

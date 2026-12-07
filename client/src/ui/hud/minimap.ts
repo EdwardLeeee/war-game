@@ -152,7 +152,7 @@ export class Minimap {
     for (const row of view.nodes.values()) {
       if (row[N.amount] <= 0) continue;
       const kind = row[N.kind];
-      put(row[N.cellX], row[N.cellY], kind === NodeKind.Tree ? [38, 72, 36] : kind === NodeKind.GoldMine ? [242, 194, 48] : kind === NodeKind.CrystalVein ? [122, 240, 255] : [196, 60, 80]);
+      put(row[N.cellX], row[N.cellY], kind === NodeKind.Tree ? [38, 72, 36] : kind === NodeKind.GoldMine ? [242, 194, 48] : [196, 60, 80]);
     }
     const b = snap.buildings;
     for (let o = 0; o < b.length; o += BUILDING_STRIDE) {

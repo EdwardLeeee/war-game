@@ -20,14 +20,14 @@ test("派村民：只派採同一種資源、不在這個點的村民，離這�
   assert.deepEqual(dispatchPool(list, tree), { from: "same", ids: [2, 5, 1] });
 });
 
-test("派村民：別處沒人在採這種資源時，改從閒置的村民派（晶脈一開始一定是這樣）", () => {
-  const vein = { id: 50, kind: NodeKind.CrystalVein, cx: 30, cy: 30 };
+test("派村民：別處沒人在採這種資源時，改從閒置的村民派（一座還沒人採的金礦）", () => {
+  const mine = { id: 50, kind: NodeKind.GoldMine, cx: 30, cy: 30 };
   const list = [v(1, 30.5, 40.5, Resource.Wood, 3), v(2, 30.5, 33.5, null, null, true), v(3, 30.5, 31.5, null, null, true)];
-  assert.deepEqual(dispatchPool(list, vein), { from: "idle", ids: [3, 2] });
-  // Someone on the vein already, nobody elsewhere: still the idle ones.
-  assert.deepEqual(dispatchPool([...list, v(4, 30.5, 30.5, Resource.Crystal, 50)], vein), { from: "idle", ids: [3, 2] });
+  assert.deepEqual(dispatchPool(list, mine), { from: "idle", ids: [3, 2] });
+  // Someone on this mine already, nobody elsewhere: still the idle ones.
+  assert.deepEqual(dispatchPool([...list, v(4, 30.5, 30.5, Resource.Gold, 50)], mine), { from: "idle", ids: [3, 2] });
   // Nobody at all.
-  assert.deepEqual(dispatchPool([v(1, 30.5, 40.5, Resource.Wood, 3)], vein), { from: "idle", ids: [] });
+  assert.deepEqual(dispatchPool([v(1, 30.5, 40.5, Resource.Wood, 3)], mine), { from: "idle", ids: [] });
 });
 
 test("派村民：野果是糧，種田的村民（採糧、不在節點）也算採糧", () => {

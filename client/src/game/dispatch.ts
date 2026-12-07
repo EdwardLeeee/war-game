@@ -1,7 +1,7 @@
 // 派村民 (D-061: 「點地圖上的資源就會可以指派採集一樣資源的村民過去，可以選擇配置多少比例的
-// 村民過去」): a tap on a tree, gold mine, berry bush or crystal vein offers to send a share of
-// the villagers who gather the same resource elsewhere, nearest first. With nobody on it (the
-// crystal vein is by hand only, GDD §4), idle villagers go instead. The `gather` they get is
+// 村民過去」): a tap on a tree, gold mine or berry bush offers to send a share of the villagers
+// who gather the same resource elsewhere, nearest first. With nobody on it, idle villagers go
+// instead. The `gather` they get is
 // the player's own: the economy ratio leaves them there (D-050). Farms are not in it: one
 // villager works a farm, and the economy sends one already (ceo 2026-10-07).
 
@@ -19,7 +19,6 @@ export const NODE_RESOURCE: Record<number, Resource> = {
   [NodeKind.Tree]: Resource.Wood,
   [NodeKind.GoldMine]: Resource.Gold,
   [NodeKind.Berries]: Resource.Food,
-  [NodeKind.CrystalVein]: Resource.Crystal,
 };
 
 /** Names in the panel. */
@@ -27,7 +26,6 @@ export const RESOURCE_WORD: Record<number, string> = {
   [Resource.Food]: "糧",
   [Resource.Wood]: "木",
   [Resource.Gold]: "金",
-  [Resource.Crystal]: "魔晶",
 };
 
 /** One own villager as the panel needs it: where it is (cells), and what it gathers now. */
