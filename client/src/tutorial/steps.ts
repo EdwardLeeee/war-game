@@ -5,9 +5,10 @@
 // skipped, and step 7's squad and step 9's siege works when those steps begin.
 
 import type { Game } from "../game/game.ts";
+import type { Intent } from "../input/intent.ts";
 import { usesMouse } from "../input/last-pointer.ts";
 import { BuildingType, type CommandBody, TownState, type TutorialEvent, UnitType } from "../sim.ts";
-import type { TutorWorld, UnitAt } from "./world.ts";
+import type { Spot, TutorWorld, UnitAt } from "./world.ts";
 
 export const STEPS = 9;
 
@@ -31,6 +32,10 @@ export interface StepCtx {
   el(selector: string, words?: RegExp): HTMLElement | null;
   /** This screen point is on the battlefield, clear of the interface (a target there can be tapped). */
   clear(sx: number, sy: number): boolean;
+  /** This screen point is on the screen at all (off it, the card has 帶我去看). */
+  onScreen(sx: number, sy: number): boolean;
+  /** What a tap at this screen point does now (Game.tapWould): what the battlefield takes there, as drawn. */
+  tapWould(sx: number, sy: number): Intent[];
   /** A `tutorial` command, once a game for all but near_home and near_home_clear. */
   send(event: TutorialEvent): void;
   /** What a phase keeps between its checks (a squad seen, a tick). */
@@ -163,17 +168,38 @@ export const PHASES: readonly Phase[] = [
       const farmers = c.w.ownUnits([UnitType.Farmer]);
       if (farmers.length === 0) return null;
       const at = home === null ? { x: 0, y: 0 } : c.w.middle(home);
-      // The same one while it can be tapped (on the screen, off the buttons and the card), else the nearest to the
-      // main city that can; else the same, or the nearest.
+      // The same one while it can be tapped (on the screen, off the buttons and the card, and a tap there selects
+      // him), else the nearest to the main city that can; else one a tap selects under the card or a button (the
+      // camera brings him out); none on the screen: the nearest off it, away from the main city (the camera goes there
+      // as the step begins, else 帶我去看); else the same, or the nearest. A villager behind a building's picture is
+      // not one: a tap there takes the building (walk part 7 in the app, 2026-12-07: none on the screen as step 2
+      // began, the one nearest the city framed, behind its picture).
+      const takes = (s: Spot) => c.tapWould(s.cx, s.cy).some((i) => i.kind === "select" && i.units.some((id) => farmers.some((v) => v.id === id)));
+      const spotOf = (u: UnitAt) => c.w.spot(u.x, u.y, 0.5);
       const free = (u: UnitAt) => {
-        const s = c.w.spot(u.x, u.y, 0.5);
-        return s !== null && c.clear(s.cx, s.cy);
+        const s = spotOf(u);
+        return s !== null && c.clear(s.cx, s.cy) && takes(s);
+      };
+      const under = (u: UnitAt) => {
+        const s = spotOf(u);
+        return s !== null && c.onScreen(s.cx, s.cy) && takes(s);
+      };
+      const away = (u: UnitAt) => {
+        const s = spotOf(u);
+        return s !== null && !c.onScreen(s.cx, s.cy);
       };
       // Off the main city (its picture is tall: a tap there takes the city) when one is: 5.5 cells from its middle.
       const off = (u: UnitAt) => Math.hypot(u.x - at.x, u.y - at.y) >= 5.5;
       const near = [...farmers].sort((a, b) => Math.hypot(a.x - at.x, a.y - at.y) - Math.hypot(b.x - at.x, b.y - at.y));
       const same = farmers.find((u) => u.id === c.memo.farmer);
-      const f = (same !== undefined && free(same) && off(same) ? same : undefined) ?? near.find((u) => free(u) && off(u)) ?? near.find(free) ?? same ?? near[0];
+      const f =
+        (same !== undefined && free(same) && off(same) ? same : undefined) ??
+        near.find((u) => free(u) && off(u)) ??
+        near.find(free) ??
+        near.find(under) ??
+        near.find((u) => away(u) && off(u)) ??
+        same ??
+        near[0];
       c.memo.farmer = f.id;
       return { cell: { x: f.x, y: f.y, r: 0.9 } };
     },
@@ -190,8 +216,27 @@ export const PHASES: readonly Phase[] = [
     target: (c) => {
       const f = c.w.selectedFarmers()[0];
       if (f === undefined) return null;
-      const t = c.w.treeNear(f.x, f.y, (sx, sy) => c.clear(sx, sy));
-      return t === null ? null : { cell: { x: t.x, y: t.y, r: 1 } };
+      // The nearest a tap sends him to (on the screen, off the buttons and the card, and no one standing on it to
+      // take the tap); else one under the card or a button (the camera brings it out); none on the screen: the
+      // nearest off it (帶我去看); else the nearest. Asked nearest first, until one is.
+      const trees = c.w.trees().sort((a, b) => Math.hypot(a.x - f.x, a.y - f.y) - Math.hypot(b.x - f.x, b.y - f.y));
+      const where = (t: { x: number; y: number }) => c.w.spot(t.x, t.y, 1);
+      const takes = (s: Spot) => c.tapWould(s.cx, s.cy).some((i) => i.kind === "command" && i.cmd.c === "gather" && c.w.isTree(i.cmd.node));
+      const t =
+        trees.find((t) => {
+          const s = where(t);
+          return s !== null && c.clear(s.cx, s.cy) && takes(s);
+        }) ??
+        trees.find((t) => {
+          const s = where(t);
+          return s !== null && c.onScreen(s.cx, s.cy) && takes(s);
+        }) ??
+        trees.find((t) => {
+          const s = where(t);
+          return s !== null && !c.onScreen(s.cx, s.cy);
+        }) ??
+        trees[0];
+      return t === undefined ? null : { cell: { x: t.x, y: t.y, r: 1 } };
     },
     block: true,
     next: (c) => {
