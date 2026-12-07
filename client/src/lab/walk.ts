@@ -1346,6 +1346,145 @@ function part2(): Step[] {
       ticks: null,
       secs: 10,
     },
+    ...outpostTurned(s),
+  ];
+}
+
+/**
+ * 哨所轉向 (R27, the user 2026-11-27: B 八方向; ceo 2026-12-07: in part 2): placed, its preview faces the ground's own way
+ * (自動), 旋轉 turns it 45 degrees clockwise (轉過), ✓ builds it that way; its panel's 轉向 turns it again (已轉向).
+ */
+function outpostTurned(s: Record<string, unknown>): Step[] {
+  const g = () => hook();
+  const OUTPOST = 12;
+  const facingLabel = () => document.querySelector(".place-facing b")?.textContent?.trim() ?? "";
+  const outpost = () => g().buildings().find((b) => b.id === s.outpost) ?? null;
+  return [
+    {
+      id: "outpost-build",
+      label: "選村民，按建造（蓋哨所）",
+      // A villager selected by the page (tapping one is step 1 here), the camera three cells west of the spot: the
+      // preview comes up in the middle, and is dragged there next.
+      prepare: () => {
+        const home = g().home();
+        const v = ownUnits(FARMER)[0];
+        if (home === null || v === undefined) return home === null ? "沒有主城" : "沒有村民";
+        const spot = g().buildSpotNear(OUTPOST, home.cx + 8, home.cy - 6);
+        if (spot === null) return "主城旁找不到能蓋哨所的地方";
+        s.outpostSpot = spot;
+        g().select([v]);
+        g().centerOn(spot.x - 2, spot.y + 2, 1);
+        return undefined;
+      },
+      gesture: () => tapOn(button(/^建造$/), "建造"),
+      check: () => (button(/^哨所/) !== null ? "" : "建造的清單沒有哨所"),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "outpost-pick",
+      label: "哨所：出現預覽",
+      gesture: () => tapOn(button(/^哨所/), "哨所"),
+      check: () => (g().placement() !== null ? "" : "沒有預覽"),
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "outpost-drag",
+      label: "把預覽拖到主城旁的空地：預覽下寫「自動」",
+      gesture: () => {
+        const p = g().placement();
+        if (p === null) return "沒有預覽";
+        const spot = s.outpostSpot as { x: number; y: number };
+        // The finger on the footprint (3 × 3): a cell in from its corner, there and at the spot alike.
+        const a = g().cellToScreen(p.cellX + 1, p.cellY + 1);
+        const b = g().cellToScreen(spot.x + 1, spot.y + 1);
+        if (!onField(a.x, a.y) || !onField(b.x, b.y)) return `拖的起點或終點不在戰場上（${describe(document.elementFromPoint(a.x, a.y))}、${describe(document.elementFromPoint(b.x, b.y))}）`;
+        return { how: "drag", x: round(a.x), y: round(a.y), x2: round(b.x), y2: round(b.y), hold: 0, ms: 400, end: 150 };
+      },
+      check: () => {
+        const p = g().placement();
+        const spot = s.outpostSpot as { x: number; y: number };
+        const at = p !== null && p.cellX === spot.x && p.cellY === spot.y && p.valid && p.phase === "confirm";
+        if (at && p.facing !== null && p.facing.auto && facingLabel() === "自動") s.ground = p.facing.ground;
+        return at && p.facing?.auto === true && facingLabel() === "自動" ? "" : `預覽：${JSON.stringify(p)}，要 ${spot.x},${spot.y}；標的是「${facingLabel()}」`;
+      },
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "outpost-rotate",
+      label: "旋轉：轉 45°，寫「轉過」",
+      gesture: () => tapOn(button(/^旋轉/, document.querySelector(".place-confirm") ?? document), "旋轉"),
+      check: () => {
+        const f = g().placement()?.facing ?? null;
+        const want = ((s.ground as number) + 1) % 8;
+        return f !== null && f.dir === want && !f.auto && facingLabel() === "轉過" ? "" : `朝向 ${JSON.stringify(f)}，要 ${want}；標的是「${facingLabel()}」`;
+      },
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "outpost-confirm",
+      label: "✓：哨所的工地朝那個方向",
+      prepare: () => {
+        s.mark = g().sent().length;
+        return undefined;
+      },
+      gesture: () => tapOn(button(/^確定蓋在這裡$/), "確定蓋在這裡"),
+      check: () => {
+        const spot = s.outpostSpot as { x: number; y: number };
+        const dir = ((s.ground as number) + 1) % 8;
+        const sent = sentSince(s.mark as number).some((c) => c.c === "build" && c.type === OUTPOST && c.x === spot.x && c.y === spot.y && c.dir === dir);
+        const b = g().buildings().find((v) => v.owner === g().me() && v.type === OUTPOST && v.cx === spot.x && v.cy === spot.y);
+        if (b !== undefined) s.outpost = b.id;
+        return sent && b !== undefined && b.facing === dir ? "" : `送出 build（朝 ${dir}）：${sent}，工地：${b === undefined ? "沒有" : `朝 ${b.facing}`}`;
+      },
+      ticks: 300,
+      needed: true,
+    },
+    {
+      id: "outpost-tap",
+      label: "點哨所：面板最後是「轉向」",
+      prepare: () => lookAt(s.outpost as number),
+      gesture: () => tapBuilding(s.outpost as number, "哨所"),
+      check: () => {
+        const turn = button(/^轉向/, document.querySelector(".sel-info") ?? document);
+        return g().selection().building === s.outpost && turn !== null ? "" : `選到建築 ${String(g().selection().building)}，轉向 ${turn !== null}`;
+      },
+      ticks: null,
+      secs: 10,
+      needed: true,
+    },
+    {
+      id: "outpost-turn",
+      label: "轉向：再轉 45°，訊息條「已轉向」",
+      // 已轉向 is said as it is tapped, for a few seconds: watched from before, not read at the check alone.
+      prepare: () => {
+        s.mark = g().sent().length;
+        s.before = outpost()?.facing ?? -1;
+        s.said = false;
+        const said = () => {
+          if ([...document.querySelectorAll(".toast.toast-ok")].some((t) => /已轉向/.test(t.textContent ?? ""))) s.said = true;
+        };
+        const watch = new MutationObserver(said);
+        watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+        setTimeout(() => watch.disconnect(), 30_000);
+        return undefined;
+      },
+      gesture: () => tapOn(button(/^轉向/, document.querySelector(".sel-info") ?? document), "轉向"),
+      check: () => {
+        const dir = ((s.before as number) + 1) % 8;
+        const sent = sentSince(s.mark as number).some((c) => c.c === "face" && c.building === s.outpost && c.dir === dir);
+        const now = outpost()?.facing;
+        return sent && s.said === true && now === dir ? "" : `送出 face（朝 ${dir}）：${sent}，已轉向：${String(s.said)}，現在朝 ${String(now)}`;
+      },
+      ticks: 300,
+    },
   ];
 }
 
