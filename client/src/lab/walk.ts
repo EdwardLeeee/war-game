@@ -57,6 +57,8 @@ interface Step {
   freeze?: boolean;
   /** The steps after need this one: not so, the part stops there. */
   needed?: boolean;
+  /** Said with a failure, after what is under the point (the state the check reads, as the line has no room for more). */
+  why?: () => string;
 }
 
 interface StepRecord {
@@ -520,6 +522,59 @@ async function deliver(id: string, g: Gesture): Promise<{ whole: boolean; got: s
   };
   const watch = new MutationObserver(taken);
   watch.observe(document.body, { childList: true, subtree: true });
+  // What showed between a tap's finger going down and its click: iOS's WebKit takes a tap during which new content showed
+  // for a hover and sends no click (press-hold.ts). Walk part 7 step 14, mobile's run 47852601297: the 5th of 5 taps on
+  // 訓練槍兵 down and up, its button in place, its touchend not cancelled, no click; the 17 runs that passed had all 5.
+  // Elements put in, or their hidden, class or style changed (not the pressed button's own), on the screen after; 6 at
+  // most a press. Said when the click came after some (「click 前」), or when none came (「沒有 click」: 500 ms after the
+  // finger lifted, or the next finger down). Taps on buttons only: a drag's or a hold's finger makes no click, and the
+  // battlefield takes its taps itself (no click there, as 22 of 22 battlefield taps in the 7 parts here).
+  let press: { btn: Element; seen: string[]; els: Element[]; timer: number } | null = null;
+  const said = (p: { seen: string[] }) => (p.seen.length === 0 ? "畫面上沒有新出現或改變的" : `出現或變了：${p.seen.join("、")}`);
+  const unclicked = () => {
+    const p = press;
+    press = null;
+    if (p === null) return;
+    window.clearTimeout(p.timer);
+    if (got.length < 40) got.push(`沒有 click；按下後${said(p)}`);
+  };
+  const clicked = () => {
+    showed(seeing.takeRecords());
+    const p = press;
+    press = null;
+    if (p === null) return;
+    window.clearTimeout(p.timer);
+    if (p.seen.length > 0 && got.length < 40) got.push(`click 前${said(p)}`);
+  };
+  const showed = (list: MutationRecord[]) => {
+    const p = press;
+    if (p === null) return;
+    for (const m of list) {
+      const els = m.type === "childList" ? [...m.addedNodes].filter((n): n is Element => n instanceof Element) : m.target instanceof Element && !p.btn.contains(m.target) ? [m.target] : [];
+      for (const e of els) {
+        // Once a press: what holds it already said (a card built again: its box, not each line).
+        if (p.seen.length >= 6 || p.els.some((x) => x.contains(e)) || e.getClientRects().length === 0 || getComputedStyle(e).visibility === "hidden") continue;
+        p.els.push(e);
+        const k = `${m.type === "childList" ? "出現" : `變了（${m.attributeName}）`}@${describe(e)}`;
+        if (!p.seen.some((x) => x.startsWith(`${k}+`))) p.seen.push(`${k}+${Math.round(performance.now() - t0)}`);
+      }
+    }
+  };
+  const seeing = new MutationObserver(showed);
+  const tapping = (e: Event) => {
+    if (e.type === "pointerdown") {
+      showed(seeing.takeRecords());
+      unclicked();
+      const btn = e.target instanceof Element ? e.target.closest("button") : null;
+      if (btn !== null) press = { btn, seen: [], els: [], timer: 0 };
+    } else if (press !== null) press.timer = window.setTimeout(unclicked, 500);
+  };
+  const taps = g.how === "tap" || g.how === "double";
+  if (taps) {
+    seeing.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class", "style"] });
+    for (const t of ["pointerdown", "pointerup"]) document.addEventListener(t, tapping, { capture: true, passive: true });
+    document.addEventListener("click", clicked, { capture: true, passive: true });
+  }
   const on = (e: Event) => {
     if (!(e instanceof PointerEvent)) return;
     const p = { id: e.pointerId, x: e.clientX, y: e.clientY };
@@ -549,14 +604,38 @@ async function deliver(id: string, g: Gesture): Promise<{ whole: boolean; got: s
   for (const t of ["pointerdown", "pointerup", "pointercancel"]) document.removeEventListener(t, on, { capture: true });
   for (const t of ["touchend", "click"]) document.removeEventListener(t, touch);
   watch.disconnect();
+  if (taps) {
+    for (const t of ["pointerdown", "pointerup"]) document.removeEventListener(t, tapping, { capture: true });
+    // The last tap's click may come after (as the steps' 「後」): watched till then, 500 ms after it lifted at most.
+    window.setTimeout(() => {
+      showed(seeing.takeRecords());
+      unclicked();
+      seeing.disconnect();
+      document.removeEventListener("click", clicked, { capture: true });
+    }, 600);
+  }
   setLine(null);
   return { whole: complete(g, ups, downs), got };
 }
 
 // --- a step ---------------------------------------------------------------------------------------------------------
 
+// The message strip's words as they came (one at a time, 2.2 s each: gone by the time a step fails), the last 8.
+const toasts: { text: string; at: number }[] = [];
+let toastSeen: Element | null = null;
+function watchToasts(): void {
+  const el = document.querySelector(".toast-text");
+  if (el === null || el === toastSeen) return;
+  toastSeen = el;
+  new MutationObserver(() => {
+    toasts.push({ text: el.textContent ?? "", at: performance.now() });
+    if (toasts.length > 8) toasts.shift();
+  }).observe(el, { childList: true, characterData: true, subtree: true });
+}
+
 /** Runs it: true to go on, false when the part stops here. */
 async function runStep(st: Step): Promise<boolean> {
+  watchToasts();
   stepNo++;
   planned = Math.max(planned, stepNo);
   const t0 = performance.now();
@@ -575,8 +654,11 @@ async function runStep(st: Step): Promise<boolean> {
   const fail = (kind: "fail" | "page", note: string, gesture: Gesture | null, got: string[]): boolean => {
     // For the app's runs (mobile reads the line, not every step's detail): what came, and what is under the point now.
     const there = gesture === null ? "" : `；那一點現在是 ${describe(document.elementFromPoint(gesture.x, gesture.y))}${window.__proto?.ready === true ? `（戰場上 ${JSON.stringify(hook().pickIdAt(gesture.x, gesture.y))}）` : ""}`;
-    const came = got.length === 0 ? "" : `；收到 ${[...got.slice(0, 4), ...(got.length > 4 ? [got[got.length - 1]] : [])].join(" ")}`;
-    results.fails.push(`${stepNo} ${st.label}：${note}${there}${came}`.slice(0, 600));
+    // A tap with no click, or something shown before its click, said in the line too.
+    const unclickedNotes = got.slice(4, -1).filter((n) => n.startsWith("沒有 click") || n.startsWith("click 前"));
+    const came = got.length === 0 ? "" : `；收到 ${[...got.slice(0, 4), ...unclickedNotes, ...(got.length > 4 ? [got[got.length - 1]] : [])].join(" ")}`;
+    const why = st.why === undefined ? "" : `；${st.why()}`;
+    results.fails.push(`${stepNo} ${st.label}：${note}${there}${why}${came}`.slice(0, 900));
     record(rec(kind, note, gesture, got, tick0));
     setLine(null);
     return st.needed !== true;
@@ -2678,6 +2760,20 @@ function part7(): Step[] {
     needed: true,
   });
   const at = (...ids: string[]) => () => (ids.includes(tut()?.phase ?? "") ? "" : `${phaseNote()}，要 ${ids.join(" 或 ")}`);
+  // The trains sent and what the simulation said to them, the barracks' queue, the spearmen, food and wood, the
+  // population and its room, the message on the strip.
+  const trainNote = () => {
+    const sent = (g().sent() as { c: string; seq: number }[]).filter((c) => c.c === "train");
+    const seqs = new Set(sent.map((c) => c.seq));
+    const refused = g().rejections().filter((r) => seqs.has(r.seq));
+    const b = own(BARRACKS);
+    const r = g().resources();
+    const p = g().pop();
+    const spear = g().units().filter((u) => u.owner === g().me() && u.type === SPEARMAN).length;
+    const now = performance.now();
+    const said = toasts.filter((t) => now - t.at < 30_000).map((t) => `「${t.text}」${((now - t.at) / 1000).toFixed(1)} 秒前`);
+    return `訓練送出 ${sent.length} 次${refused.length === 0 ? "，沒有被拒" : `，被拒 ${refused.map((x) => `#${x.seq} ${x.why}@${x.tick}`).join("、")}`}；兵營佇列 ${b === null ? "-" : b.queue}；槍兵 ${spear}；糧 ${r.food} 木 ${r.wood}；人口 ${p.n}/${p.cap}；30 秒內的訊息 ${said.length === 0 ? "沒有" : said.join(" ")}`;
+  };
   // The waits' ticks: twice the most of 5 runs here (4 at full speed, 1 at 1.5 CPUs with the 7 parts at once, 2026-12-06).
   return [
     {
@@ -2767,6 +2863,8 @@ function part7(): Step[] {
         const t = tapFramed("訓練槍兵", ".cmds");
         return typeof t === "string" ? t : { ...t, times: 5, gap: 400 };
       },
+      // What the tutorial counts, and why a train did not go in (ceo 2026-12-08: mobile's run 47852601297, 4 of 5).
+      why: trainNote,
     }),
     { id: "tut-trained", label: "5 名槍兵練好：第 5 步選兵和移動", gesture: () => null, check: () => atPhase("5a"), ticks: 4000, secs: 120, needed: true },
     // 5 選兵和移動: from a corner of the frame round them, on open ground, to the one across.
