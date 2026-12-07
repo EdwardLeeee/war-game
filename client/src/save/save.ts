@@ -153,11 +153,69 @@ interface Write {
   end: (r: WriteResult) => void;
 }
 
+type Store = Pick<Storage, "getItem" | "setItem">;
+
+function browserStore(): Store | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** Where the games over or given up are remembered (EndedGames). */
+export const ENDED_KEY = "war-game.proto.endedGames";
+/** How many: the phone keeps one save, so the last few are plenty. */
+export const ENDED_KEEP = 8;
+
+/**
+ * The games over or given up (ceo 2026-12-07): never offered by 繼續上一局 again, even when clearing their save never
+ * got through (an IndexedDB that fails or does not answer, the app closed meanwhile) and the save is still on the phone
+ * when the app opens again. By the save's game, on this device (localStorage, apart from IndexedDB), and for the page's
+ * life where that storage is missing or throws.
+ */
+export class EndedGames {
+  private readonly store: Store | null;
+  private readonly here: string[] = [];
+
+  constructor(store: Store | null = browserStore()) {
+    this.store = store;
+  }
+
+  has(game: string): boolean {
+    return this.here.includes(game) || this.kept().includes(game);
+  }
+
+  add(game: string): void {
+    if (!this.here.includes(game)) this.here.push(game);
+    const games = [...this.kept().filter((g) => g !== game), game].slice(-ENDED_KEEP);
+    try {
+      this.store?.setItem(ENDED_KEY, JSON.stringify(games));
+    } catch {
+      // Not kept on the device: this page still knows.
+    }
+  }
+
+  private kept(): string[] {
+    try {
+      const v: unknown = JSON.parse(this.store?.getItem(ENDED_KEY) ?? "[]");
+      return Array.isArray(v) ? v.filter((g): g is string => typeof g === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+}
+
 /**
  * The one saved game; storage failing never reaches the game. One write at a time (they are all of the one key): one
  * asked for while another is under way waits, and only the last one asked for does (the one before it is replaced, the
  * game's state since is in the later one). A store that never answers holds one write under way and one waiting, never
  * a queue of the game's logs.
+ *
+ * Read while a write is waiting or under way, the last one asked for is the answer (ceo 2026-12-07): its caller went on,
+ * the save on the phone may be the one before. A game over whose save's clearing was late was offered by 繼續上一局 at
+ * the start screen (the start screen read the save it replaced); and with the clear failing, again when the app opened.
+ * A clear is the end of the games it knows (the save read, the last one asked for: EndedGames), so neither comes back.
  */
 export class SaveStore {
   private readonly backend: Promise<SaveBackend | null>;
@@ -167,17 +225,49 @@ export class SaveStore {
   private readonly clearWaitMs: number;
   /** A wait that ran out: which write (the page notes it for the tests and 走一遍's line). */
   private readonly onLate: (what: "save" | "clear", waitMs: number) => void;
-  private writing = false;
+  /** A write that was late, ended: written after all (how long after it was asked for, ms), or failed. */
+  private readonly onLateEnd: (what: "save" | "clear", result: "written" | "failed", ms: number) => void;
+  private readonly ended: EndedGames;
+  /** The write under way: its value (null: a clear), or undefined: none. */
+  private running: SavedGame | null | undefined = undefined;
   private next: Write | null = null;
+  /** The games this page knows are on the phone or going there: the one read, the last one asked for. */
+  private lastRead: string | null = null;
+  private lastAsked: string | null = null;
 
-  constructor(backend: Promise<SaveBackend | null>, opts: { saveWaitMs?: number; clearWaitMs?: number; onLate?: (what: "save" | "clear", waitMs: number) => void } = {}) {
+  constructor(
+    backend: Promise<SaveBackend | null>,
+    opts: { saveWaitMs?: number; clearWaitMs?: number; onLate?: (what: "save" | "clear", waitMs: number) => void; onLateEnd?: (what: "save" | "clear", result: "written" | "failed", ms: number) => void; ended?: EndedGames } = {},
+  ) {
     this.backend = backend;
     this.saveWaitMs = opts.saveWaitMs ?? SAVE_WAIT_MS;
     this.clearWaitMs = opts.clearWaitMs ?? CLEAR_WAIT_MS;
     this.onLate = opts.onLate ?? (() => {});
+    this.onLateEnd = opts.onLateEnd ?? (() => {});
+    this.ended = opts.ended ?? new EndedGames();
   }
 
+  /**
+   * The game to go on with (繼續上一局): the last write asked for while one is waiting or under way, else the one on the
+   * phone; never a game over or given up (one still on the phone is cleared again).
+   */
   async load(): Promise<SavedGame | null> {
+    const asked = this.pending();
+    if (asked !== undefined) return this.goesOn(asked);
+    const s = await this.stored();
+    // A write asked for meanwhile answers instead.
+    const meanwhile = this.pending();
+    if (meanwhile !== undefined) return this.goesOn(meanwhile);
+    if (s !== null && this.ended.has(s.game)) {
+      void this.clear();
+      return null;
+    }
+    if (s !== null) this.lastRead = s.game;
+    return s;
+  }
+
+  /** The save on the phone, as it is (the tests: what a page opened now finds). */
+  async stored(): Promise<SavedGame | null> {
     try {
       const v = await (await this.backend)?.get();
       return isSavedGame(v) ? v : null;
@@ -186,28 +276,50 @@ export class SaveStore {
     }
   }
 
+  /** This game is over or given up: never offered again (the page calls it at the end, before its save is cleared). */
+  forget(game: string): void {
+    this.ended.add(game);
+  }
+
+  /** The last write asked for, while one is waiting or under way (null: a clear); undefined: none. */
+  private pending(): SavedGame | null | undefined {
+    return this.next !== null ? this.next.value : this.running;
+  }
+
+  private goesOn(s: SavedGame | null): SavedGame | null {
+    return s !== null && !this.ended.has(s.game) ? s : null;
+  }
+
   /** Returns whether it was kept (written in time). */
   async save(s: SavedGame): Promise<boolean> {
+    this.lastAsked = s.game;
     return (await this.write(s, this.saveWaitMs)) === "written";
   }
 
+  /** The games it knows on the phone end here (EndedGames): cleared or not, never offered again. */
   clear(): Promise<WriteResult> {
+    for (const g of [this.lastRead, this.lastAsked]) if (g !== null) this.ended.add(g);
     return this.write(null, this.clearWaitMs);
   }
 
   private write(value: SavedGame | null, waitMs: number): Promise<WriteResult> {
     return new Promise((resolve) => {
+      const what = value === null ? "clear" : "save";
+      const asked = performance.now();
+      let late = false;
       let ended = false;
       const timer = setTimeout(() => {
         if (ended) return;
-        ended = true;
-        this.onLate(value === null ? "clear" : "save", waitMs);
+        late = true;
+        this.onLate(what, waitMs);
         resolve("late");
       }, waitMs);
       const end = (r: WriteResult) => {
         clearTimeout(timer);
         if (ended) return;
         ended = true;
+        // Its caller went on: whether it got through after all is noted (a replaced one never began).
+        if (late && (r === "written" || r === "failed")) this.onLateEnd(what, r, performance.now() - asked);
         resolve(r);
       };
       this.next?.end("replaced");
@@ -219,11 +331,11 @@ export class SaveStore {
   /** The waiting write, once none is under way. */
   private pump(): void {
     const w = this.next;
-    if (this.writing || w === null) return;
+    if (this.running !== undefined || w === null) return;
     this.next = null;
-    this.writing = true;
+    this.running = w.value;
     void this.run(w.value).then((r) => {
-      this.writing = false;
+      this.running = undefined;
       w.end(r);
       this.pump();
     });

@@ -66,6 +66,7 @@ export interface ProtoHook {
   logs: () => Promise<StoredLog[]>;
   /** 繼續上一局 (D-083): the simulation's build, the game kept on this phone, and what the last save cost. */
   simBuild: string;
+  /** The save on the phone as it is (繼續上一局 offers the last write asked for while one is late: SaveStore.load). */
   saved: () => Promise<SavedGame | null>;
   lastSave: SaveCost | null;
   /** How many saves for 繼續上一局 were written (each kept one: app-away's then hidden's is one, ceo 2026-11-30). */
@@ -130,8 +131,13 @@ const logs = new LogCollector(openIndexedDb(), logsUrlFor(params.test, params.lo
 void logs.flush();
 
 /** 繼續上一局 (D-083): the game being played, kept on this phone (one, the last). */
-// A write not answered in time (save.ts SAVE_WAIT_MS): noted for the tests and 走一遍's line (hook.slow).
-const saveStore = new SaveStore(openSaveDb(), { onLate: (what, ms) => slowNote(`${what === "clear" ? "清掉存檔" : "存檔"} ${ms / 1000} 秒沒回`) });
+// A write not answered in time (save.ts SAVE_WAIT_MS): noted for the tests and 走一遍's line (hook.slow); and whether it
+// got through after all (ceo 2026-12-07: mobile's run 47581711608 had both late, how they ended not known).
+const saveWord = (what: "save" | "clear") => (what === "clear" ? "清掉存檔" : "存檔");
+const saveStore = new SaveStore(openSaveDb(), {
+  onLate: (what, ms) => slowNote(`${saveWord(what)} ${ms / 1000} 秒沒回`),
+  onLateEnd: (what, result, ms) => slowNote(result === "written" ? `${saveWord(what)} ${(ms / 1000).toFixed(1)} 秒後寫好` : `${saveWord(what)}寫不進去`),
+});
 
 /**
  * 開一局要等多久 (D-091): every start measured, from the tap to the first frame with the
@@ -149,7 +155,7 @@ if (import.meta.env.PROD && __ART_TAG__ !== null && "serviceWorker" in navigator
   navigator.serviceWorker.register(`sw.js?tag=${encodeURIComponent(__ART_TAG__)}`).catch((err: unknown) => console.warn(`service worker: ${String(err)}`));
 }
 
-const hook: ProtoHook = { commit: __COMMIT__, screen: "start", ready: false, recordCode: code, logs: () => logs.list(), simBuild: __SIM_BUILD__, saved: () => saveStore.load(), lastSave: null, saves: 0, loadTimes: () => loadTimes.report, tutorial: () => tutor?.state() ?? null, slow: [] };
+const hook: ProtoHook = { commit: __COMMIT__, screen: "start", ready: false, recordCode: code, logs: () => logs.list(), simBuild: __SIM_BUILD__, saved: () => saveStore.stored(), lastSave: null, saves: 0, loadTimes: () => loadTimes.report, tutorial: () => tutor?.state() ?? null, slow: [] };
 /** A wait let go (hook.slow): kept for the tests and 走一遍's line, and on the console. */
 function slowNote(note: string): void {
   hook.slow.push(note);
@@ -455,6 +461,9 @@ function forgetGame(g: Game, why: "end" | "restart"): Promise<void> {
   const k = keptOf(g);
   // 新手教學 and 量測: the game kept before them stays kept (R25; ceo 2026-11-24: a 量測 game that ends clears nothing).
   if (isSideGame(g)) return k.job;
+  // Never offered again, from now (its record and its save's clearing come after; ceo 2026-12-07: a clear that never got
+  // through left it on the phone for 繼續上一局).
+  saveStore.forget(k.game);
   return keepGame(g, why).then(() => {
     k.job = k.job.then(() => saveStore.clear()).then(() => undefined);
     return k.job;
@@ -651,7 +660,7 @@ async function newGame(scenario: ScenarioName = "standard", measure = false, var
   if (game !== g || load.stopped) return watch.done();
   // The old save cleared before the game shows, waited for at most CLEAR_WAIT_MS (save.ts: a store that does not answer
   // must not keep the game from starting; 重試 would wait on it again). A late one stays queued, before the new game's
-  // first save. Its cost: a store that never answers keeps the old game for 繼續上一局.
+  // first save. The old game is not offered again even so (SaveStore.clear: EndedGames).
   if (takesSave) {
     watch.on("清掉上一局的存檔");
     await saveStore.clear();

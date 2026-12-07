@@ -9,7 +9,7 @@ import { GroupAlarms } from "../src/game/alarm.ts";
 import { ArmyBook } from "../src/game/army.ts";
 import { Charges } from "../src/game/follow.ts";
 import { nextSeq } from "../src/game/game.ts";
-import { CLEAR_WAIT_MS, canGoOn, continueLabel, failureText, MemorySaveBackend, minuteOf, progressText, SAVE_EVERY_TICKS, SAVE_WAIT_MS, type SavedGame, type SaveBackend, SaveStore, SCREEN_VERSION, screenUsable, UPDATED_TEXT } from "../src/save/save.ts";
+import { CLEAR_WAIT_MS, canGoOn, continueLabel, ENDED_KEEP, ENDED_KEY, EndedGames, failureText, MemorySaveBackend, minuteOf, progressText, SAVE_EVERY_TICKS, SAVE_WAIT_MS, type SavedGame, type SaveBackend, SaveStore, SCREEN_VERSION, screenUsable, UPDATED_TEXT } from "../src/save/save.ts";
 import { CELL, UnitType } from "../src/sim.ts";
 import { simBuild } from "../scripts/sim-build.ts";
 import { CallSlots } from "../src/game/call-slots.ts";
@@ -176,6 +176,148 @@ test("存檔不回（IndexedDB 卡住）：呼叫的人最多等一下就往下�
   for (const f of answer.splice(0)) f();
   assert.equal(await e, "written");
   assert.equal(await store.load(), null);
+});
+
+/** A store whose writes answer when told to: got through, or failed (WebKit aborting the transaction). */
+function heldBackend(kept: MemorySaveBackend) {
+  const held: { ok: () => void; fail: () => void }[] = [];
+  let clears = 0;
+  const backend: SaveBackend = {
+    get: () => kept.get(),
+    put: (s) => new Promise<void>((resolve, reject) => held.push({ ok: () => void kept.put(s).then(resolve), fail: () => reject(new Error("aborted")) })),
+    clear: () => {
+      clears++;
+      return new Promise<void>((resolve, reject) => held.push({ ok: () => void kept.clear().then(resolve), fail: () => reject(new Error("aborted")) }));
+    },
+  };
+  return { backend, held, clears: () => clears };
+}
+class MemoryStorage {
+  readonly items = new Map<string, string>();
+  getItem(k: string): string | null {
+    return this.items.get(k) ?? null;
+  }
+  setItem(k: string, v: string): void {
+    this.items.set(k, v);
+  }
+}
+const turn = () => new Promise((r) => setTimeout(r, 0));
+
+test("存檔慢的時候讀（繼續上一局）：答最後要的那一筆，要清掉就是沒有；寫不進去就照手機上的；結束的局清不掉也不再出現，app 重開也一樣（ceo 2026-12-07）", async () => {
+  const kept = new MemorySaveBackend();
+  kept.value = saved({ tick: 600 });
+  const { backend, held, clears } = heldBackend(kept);
+  const device = new MemoryStorage();
+  const store = new SaveStore(Promise.resolve(backend), { saveWaitMs: 30, clearWaitMs: 20, ended: new EndedGames(device) });
+  assert.equal((await store.load())?.tick, 600);
+  // A save late, under way: it is the game (the one on the phone is older).
+  assert.equal(await store.save(saved({ tick: 1200 })), false);
+  assert.equal((await store.load())?.tick, 1200, "the save under way");
+  // It fails: the one on the phone again.
+  held.shift()?.fail();
+  await turn();
+  assert.equal((await store.load())?.tick, 600, "a write that failed: the store");
+  // The game ends while a save is late: its clear waits behind it. Nothing to go on with, then or once the save got
+  // through (the clear under way), though the phone has the save.
+  assert.equal(await store.save(saved({ tick: 1800 })), false);
+  assert.equal(await store.clear(), "late");
+  assert.equal(await store.load(), null, "a clear waiting");
+  held.shift()?.ok();
+  await turn();
+  assert.equal((await store.stored())?.tick, 1800);
+  assert.equal(await store.load(), null, "a clear under way");
+  // The clear fails: the save stays on the phone, never offered; cleared again.
+  held.shift()?.fail();
+  await turn();
+  assert.equal(clears(), 1);
+  assert.equal(await store.load(), null, "a game over, its save not cleared");
+  assert.equal(clears(), 2, "cleared again");
+  assert.equal((await store.stored())?.tick, 1800);
+  held.shift()?.fail();
+  await turn();
+  // The app opened again (a new page, the same device): not offered, cleared again, and this time it goes.
+  const again = new SaveStore(Promise.resolve(backend), { saveWaitMs: 30, clearWaitMs: 20, ended: new EndedGames(device) });
+  assert.equal(await again.load(), null, "the app opened again");
+  assert.equal(clears(), 3);
+  held.shift()?.ok();
+  await turn();
+  assert.equal(await again.stored(), null);
+  // Another game is kept as before.
+  const next = again.save(saved({ game: "g-2", tick: 600 }));
+  await turn();
+  held.shift()?.ok();
+  assert.equal(await next, true);
+  assert.equal((await again.load())?.game, "g-2");
+});
+
+test("沒回的存檔後來怎樣了：寫好了記「N 秒後寫好」的時間，寫不進去記下來；準時的、被後來的蓋掉的不記（ceo 2026-12-07）", async () => {
+  const { backend, held } = heldBackend(new MemorySaveBackend());
+  const notes: string[] = [];
+  const ms: number[] = [];
+  const store = new SaveStore(Promise.resolve(backend), {
+    saveWaitMs: 30,
+    clearWaitMs: 20,
+    ended: new EndedGames(new MemoryStorage()),
+    onLate: (what) => notes.push(`${what} late`),
+    onLateEnd: (what, result, t) => {
+      notes.push(`${what} ${result}`);
+      ms.push(t);
+    },
+  });
+  // In time: nothing.
+  const a = store.save(saved({ tick: 600 }));
+  await turn();
+  held.shift()?.ok();
+  assert.equal(await a, true);
+  assert.deepEqual(notes, []);
+  // Late, then written: how long after it was asked for.
+  assert.equal(await store.save(saved({ tick: 1200 })), false);
+  // Replaced while it waits: never began, nothing noted for it.
+  const b = store.save(saved({ tick: 1800 }));
+  const c = store.save(saved({ tick: 2400 }));
+  assert.equal(await b, false);
+  await new Promise((r) => setTimeout(r, 40));
+  held.shift()?.ok();
+  await turn();
+  assert.deepEqual(notes, ["save late", "save late", "save written"]);
+  assert.ok(ms[0] >= 30, `written ${ms[0]} ms after`);
+  // c (2400) was late too, under way now: it fails.
+  assert.equal(await c, false);
+  held.shift()?.fail();
+  await turn();
+  assert.deepEqual(notes, ["save late", "save late", "save written", "save failed"]);
+  // A late clear that fails.
+  assert.equal(await store.clear(), "late");
+  held.shift()?.fail();
+  await turn();
+  assert.deepEqual(notes.slice(-2), ["clear late", "clear failed"]);
+});
+
+test("結束的局記在這台裝置上：只留最後 8 局；裝置的儲存不能用、壞掉時，這一頁還是記得", () => {
+  const device = new MemoryStorage();
+  const ended = new EndedGames(device);
+  for (let i = 1; i <= ENDED_KEEP + 2; i++) ended.add(`g-${i}`);
+  assert.equal(ENDED_KEEP, 8);
+  assert.deepEqual(JSON.parse(device.getItem(ENDED_KEY) ?? "[]"), ["g-3", "g-4", "g-5", "g-6", "g-7", "g-8", "g-9", "g-10"]);
+  assert.equal(new EndedGames(device).has("g-10"), true, "another page on the device");
+  assert.equal(new EndedGames(device).has("g-1"), false, "only the last ones");
+  // Something else under the key.
+  device.setItem(ENDED_KEY, "{");
+  assert.equal(new EndedGames(device).has("g-10"), false);
+  // Storage throwing (blocked site data) or missing: this page still knows.
+  const throwing = new EndedGames({
+    getItem: () => {
+      throw new Error("x");
+    },
+    setItem: () => {
+      throw new Error("x");
+    },
+  });
+  throwing.add("g-1");
+  assert.equal(throwing.has("g-1"), true);
+  const none = new EndedGames(null);
+  none.add("g-1");
+  assert.equal(none.has("g-1"), true);
 });
 
 test("開局畫面和快轉的字；能不能接著打看模擬（protocol 和 build）；畫面狀態格式不同時照樣接著打", () => {
