@@ -185,6 +185,9 @@ export class Tutor implements TutorHooks {
   // --- the steps ------------------------------------------------------------------------------
 
   private ctx(): StepCtx {
+    // Read once for all the points this frame's target asks of.
+    let covers: Box[] | null = null;
+    const boxes = () => (covers ??= this.coverBoxes());
     return {
       w: this.w,
       game: this.game,
@@ -199,7 +202,7 @@ export class Tutor implements TutorHooks {
         return null;
       },
       send: (event) => this.send(event),
-      clear: (sx, sy) => this.clearAt(sx, sy),
+      clear: (sx, sy) => this.clearAt(sx, sy, boxes),
       onScreen: (sx, sy) => sx >= 0 && sx <= innerWidth && sy >= 0 && sy <= innerHeight,
       tapWould: (sx, sy) => this.game.tapWould(sx, sy),
       memo: this.memo,
@@ -286,13 +289,20 @@ export class Tutor implements TutorHooks {
     this.enterPhase(stepOf(this.step + 1).first);
   }
 
-  /** A point on the battlefield no button, panel or the card covers (a target there can be tapped). */
-  private clearAt(sx: number, sy: number): boolean {
+  /**
+   * A point on the battlefield no button, panel or the card covers (a target there can be tapped). Their boxes, read
+   * from the page, may be given: a step's target asks of many points a frame (2b: the trees on the screen).
+   */
+  private clearAt(sx: number, sy: number, boxes?: () => Box[]): boolean {
     if (sx < 70 || sy < 50 || sx > innerWidth - 70 || sy > innerHeight - 60) return false;
-    for (const e of this.root.querySelectorAll("button, .panel, .minimap:not(.closed)")) {
-      if (visible(e) && inside(this.boxOf(e), sx, sy, 16)) return false;
-    }
-    return true;
+    return !(boxes?.() ?? this.coverBoxes()).some((b) => inside(b, sx, sy, 16));
+  }
+
+  /** The boxes of what covers the battlefield (buttons, panels, the minimap), as the page has them now. */
+  private coverBoxes(): Box[] {
+    const out: Box[] = [];
+    for (const e of this.root.querySelectorAll("button, .panel, .minimap:not(.closed)")) if (visible(e)) out.push(this.boxOf(e));
+    return out;
   }
 
   // --- taps kept off ----------------------------------------------------------------------------
@@ -356,10 +366,10 @@ export class Tutor implements TutorHooks {
   }
 
   private draw(): void {
-    const c = this.ctx();
     const place = this.place();
-    this.drawCard(c, place);
-    this.drawLayer(c);
+    this.drawCard(this.ctx(), place);
+    // Its own: what covers the battlefield read after the card is drawn.
+    this.drawLayer(this.ctx());
   }
 
   private drawCard(c: StepCtx, place: Place): void {

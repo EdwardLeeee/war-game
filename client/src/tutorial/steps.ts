@@ -216,27 +216,39 @@ export const PHASES: readonly Phase[] = [
     target: (c) => {
       const f = c.w.selectedFarmers()[0];
       if (f === undefined) return null;
-      // The nearest a tap sends him to (on the screen, off the buttons and the card, and no one standing on it to
-      // take the tap); else one under the card or a button (the camera brings it out); none on the screen: the
-      // nearest off it (帶我去看); else the nearest. Asked nearest first, until one is.
+      // The same one while a tap there sends him to it (on the screen, off the buttons and the card, and no one
+      // standing on it to take the tap); else the nearest such; else one under the card or a button (the camera
+      // brings it out); none on the screen: the nearest off it (帶我去看); else the nearest. This runs every frame: the
+      // same one is asked alone while it can be tapped; else all on the screen in turn (none of them: 0.9 ms with 146
+      // on the screen, measured 2026-12-07; the interface's boxes are read once a frame, StepCtx.clear).
       const trees = c.w.trees().sort((a, b) => Math.hypot(a.x - f.x, a.y - f.y) - Math.hypot(b.x - f.x, b.y - f.y));
       const where = (t: { x: number; y: number }) => c.w.spot(t.x, t.y, 1);
       const takes = (s: Spot) => c.tapWould(s.cx, s.cy).some((i) => i.kind === "command" && i.cmd.c === "gather" && c.w.isTree(i.cmd.node));
+      const clear = (t: { x: number; y: number }) => {
+        const s = where(t);
+        return s !== null && c.clear(s.cx, s.cy);
+      };
+      const under = (t: { x: number; y: number }) => {
+        const s = where(t);
+        return s !== null && c.onScreen(s.cx, s.cy) && !c.clear(s.cx, s.cy);
+      };
+      const asked = (t: { x: number; y: number }) => {
+        const s = where(t);
+        return s !== null && takes(s);
+      };
+      const same = trees.find((t) => t.id === c.memo.tree);
       const t =
-        trees.find((t) => {
-          const s = where(t);
-          return s !== null && c.clear(s.cx, s.cy) && takes(s);
-        }) ??
-        trees.find((t) => {
-          const s = where(t);
-          return s !== null && c.onScreen(s.cx, s.cy) && takes(s);
-        }) ??
+        (same !== undefined && clear(same) && asked(same) ? same : undefined) ??
+        trees.find((t) => clear(t) && asked(t)) ??
+        trees.find((t) => under(t) && asked(t)) ??
         trees.find((t) => {
           const s = where(t);
           return s !== null && !c.onScreen(s.cx, s.cy);
         }) ??
         trees[0];
-      return t === undefined ? null : { cell: { x: t.x, y: t.y, r: 1 } };
+      if (t === undefined) return null;
+      c.memo.tree = t.id;
+      return { cell: { x: t.x, y: t.y, r: 1 } };
     },
     block: true,
     next: (c) => {

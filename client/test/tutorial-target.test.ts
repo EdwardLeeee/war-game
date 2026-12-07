@@ -116,3 +116,28 @@ test("2b：最近的樹上站著人（點下去選到他）→ 框下一棵點�
   const none = ctx({ cam: { x: 10.5, y: 22.5 }, farmers: [picked], selected: [3], trees, taps: taps([101, 102]) });
   assert.deepEqual(framed("2b", none), { x: 30.5, y: 30.5 });
 });
+
+test("2b 每個畫面都會跑：框住的樹還點得到就留著它（只問它一次）；最近的 11 棵點下去都選到人 → 框第 12 棵（不只問最近幾棵），不是畫面外的", () => {
+  const picked = farmer(3, 10.5, 22.5);
+  // 60 trees on the screen round him, nearest first; and one off it.
+  const trees = Array.from({ length: 60 }, (_, k) => ({ id: 200 + k, x: 10.5 + 0.1 * (k + 1), y: 22.5 + 0.05 * (k + 1) }));
+  trees.push({ id: 300, x: 40.5, y: 40.5 });
+  let asks = 0;
+  const taps =
+    (blocked: (id: number) => boolean) =>
+    (x: number, y: number): Intent[] => {
+      asks++;
+      const t = trees.find((v) => Math.hypot(v.x - x, v.y - y) < 0.05);
+      if (t === undefined) return [{ kind: "clear" }];
+      return blocked(t.id) ? [{ kind: "select", units: [picked.id] }] : [{ kind: "command", cmd: { c: "gather", u: [picked.id], node: t.id } }];
+    };
+  const c = ctx({ cam: { x: 10.5, y: 22.5 }, farmers: [picked], selected: [3], trees, taps: taps((id) => id < 211) });
+  assert.deepEqual(framed("2b", c), { x: trees[11].x, y: trees[11].y });
+  assert.equal(c.memo.tree, 211);
+  // Framed and still can be tapped: the next frame asks it alone, though a nearer one can be tapped now.
+  const keep = ctx({ cam: { x: 10.5, y: 22.5 }, farmers: [picked], selected: [3], trees, taps: taps(() => false) });
+  keep.memo.tree = 225;
+  asks = 0;
+  assert.deepEqual(framed("2b", keep), { x: trees[25].x, y: trees[25].y });
+  assert.equal(asks, 1);
+});
