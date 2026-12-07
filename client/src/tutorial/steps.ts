@@ -97,6 +97,33 @@ const townOurs = (c: StepCtx) => {
 const soldiersToBox = (c: StepCtx): UnitAt[] => c.w.ownSoldiers();
 
 /**
+ * Of these places (nearest first), one a tap there does as the step asks (`does`, of Game.tapWould at its screen point):
+ * on the screen off the buttons and the card; else under them (the camera brings it out); none on the screen: the first
+ * off it (帶我去看); else the first, or none if `orFirst` is false. One behind a building's picture, or on its ground, is
+ * not one: a tap there takes the building (walk part 7 with the art on, 2026-12-07: 7b's foes behind the barracks'
+ * picture; 5b's spot under a barracks).
+ */
+function tappable<T extends { x: number; y: number }>(c: StepCtx, places: readonly T[], does: (taps: Intent[]) => boolean, orFirst = true): T | undefined {
+  const at = (t: T) => c.w.spot(t.x, t.y, 0.5);
+  const ok = (s: Spot) => does(c.tapWould(s.cx, s.cy));
+  return (
+    places.find((t) => {
+      const s = at(t);
+      return s !== null && c.clear(s.cx, s.cy) && ok(s);
+    }) ??
+    places.find((t) => {
+      const s = at(t);
+      return s !== null && c.onScreen(s.cx, s.cy) && ok(s);
+    }) ??
+    places.find((t) => {
+      const s = at(t);
+      return s !== null && !c.onScreen(s.cx, s.cy);
+    }) ??
+    (orFirst ? places[0] : undefined)
+  );
+}
+
+/**
  * Nobody to send (no soldier selected; step 9: no siege engine among them): 全軍 framed first, the target after
  * (a tap on the town or the city with a building selected would only look at it).
  */
@@ -380,17 +407,37 @@ export const PHASES: readonly Phase[] = [
     focus: true,
     target: (c) => {
       const r = c.w.rally();
-      return r === null ? null : { cell: { x: r.x, y: r.y, r: 1.4 } };
+      if (r === null) return null;
+      // The spot, else the nearest cell beside it (up to 2 cells: next counts a move within 3) a tap sends them to: a
+      // building on the spot or its picture over it takes the tap there, and lets the soldiers go (back to 5a).
+      const moves = (taps: Intent[]) => taps.some((i) => i.kind === "command" && (i.cmd.c === "move" || i.cmd.c === "retreat" || i.cmd.c === "attack") && "x" in i.cmd && Math.hypot(i.cmd.x + 0.5 - r.x, i.cmd.y + 0.5 - r.y) < 3);
+      const cells: { x: number; y: number }[] = [];
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) if (Math.hypot(dx, dy) <= 2) cells.push({ x: r.x + dx, y: r.y + dy });
+      cells.sort((a, b) => Math.hypot(a.x - r.x, a.y - r.y) - Math.hypot(b.x - r.x, b.y - r.y));
+      const on = cells.filter((t) => {
+        const s = c.w.spot(t.x, t.y, 0.5);
+        return s !== null && c.onScreen(s.cx, s.cy);
+      });
+      const at = on.length === 0 ? r : (tappable(c, on, moves) ?? r);
+      return { cell: { x: at.x, y: at.y, r: 1.4 } };
     },
     block: true,
     next: (c) => {
       const r = c.w.rally();
       const sel = c.w.selectedSoldiers();
-      const moved = c.memo.moved === 1 || c.sentSince().some((cmd) => (cmd.c === "move" || cmd.c === "retreat" || cmd.c === "attack") && "x" in cmd && r !== null && Math.hypot(cmd.x + 0.5 - r.x, cmd.y + 0.5 - r.y) < 3);
-      if (moved) c.memo.moved = 1;
+      // Sent within 3 cells of the spot; there when all stand within 3.5 of where they were sent (a building by the spot:
+      // beside it, where the frame went, and some of them more than 3.5 from the spot).
+      const sent = r === null ? undefined : c.sentSince().filter((cmd) => (cmd.c === "move" || cmd.c === "retreat" || cmd.c === "attack") && "x" in cmd && Math.hypot(cmd.x + 0.5 - r.x, cmd.y + 0.5 - r.y) < 3).at(-1);
+      if (sent !== undefined && "x" in sent) {
+        c.memo.moved = 1;
+        c.memo.toX = sent.x + 0.5;
+        c.memo.toY = sent.y + 0.5;
+      }
+      const moved = c.memo.moved === 1;
       if (!moved && sel.length === 0) return "5a";
       if (r === null || !moved) return null;
-      const near = c.w.ownSoldiers().filter((u) => Math.hypot(u.x - r.x, u.y - r.y) < 3.5).length;
+      const to = { x: c.memo.toX ?? r.x, y: c.memo.toY ?? r.y };
+      const near = c.w.ownSoldiers().filter((u) => Math.hypot(u.x - to.x, u.y - to.y) < 3.5).length;
       return near >= Math.min(SPEARMEN, c.w.ownSoldiers().length) ? "done" : null;
     },
   },
@@ -448,7 +495,10 @@ export const PHASES: readonly Phase[] = [
       if (first !== null) return first;
       const home = c.w.mainCity();
       const at = home === null ? { x: 0, y: 0 } : c.w.middle(home);
-      const f = [...c.w.foes()].sort((a, b) => Math.hypot(a.x - at.x, a.y - at.y) - Math.hypot(b.x - at.x, b.y - at.y))[0];
+      // The nearest a tap sends the army at (one behind a building's picture is not: the tap takes the building and lets
+      // the army go). None (all behind the barracks, fighting it): nothing framed, the army fights them where it stands.
+      const near = [...c.w.foes()].sort((a, b) => Math.hypot(a.x - at.x, a.y - at.y) - Math.hypot(b.x - at.x, b.y - at.y));
+      const f = tappable(c, near, (taps) => taps.some((i) => i.kind === "command" && i.cmd.c === "attack"), false);
       return f === undefined ? null : { cell: { x: f.x, y: f.y, r: 1.2 }, label: "敵人" };
     },
     go: true,
