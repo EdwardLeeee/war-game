@@ -3,7 +3,7 @@
 // The numbers from this game's rules, so that a rule changed changes its words.
 
 import { BuildingType, type Rules, UnitType } from "../../sim.ts";
-import { hasCrystal, holdsOf, outpostHide, outpostSlots } from "../../game/features.ts";
+import { holdsOf, outpostHide, outpostSlots } from "../../game/features.ts";
 
 /** What building `type` is for, a line (ceo 2026-11-20). */
 export function buildingTip(rules: Rules, type: number): string {
@@ -13,7 +13,7 @@ export function buildingTip(rules: Rules, type: number): string {
     case BuildingType.LumberCamp:
       return "存放木材。蓋在樹林旁，村民少走路。";
     case BuildingType.Mine:
-      return hasCrystal(rules) ? "存放金幣和魔晶。蓋在金礦旁，村民少走路。" : "存放金幣。蓋在金礦旁，村民少走路。";
+      return "存放金幣。蓋在金礦旁，村民少走路。";
     case BuildingType.Granary:
       return "存放糧食。周圍可以蓋農田。";
     case BuildingType.Farm:

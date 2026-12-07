@@ -676,7 +676,7 @@ async function newGame(scenario: ScenarioName = "standard", measure = false, var
     return;
   }
   // 開局提示 (D-044): once per game, here at its start (重來 is a new game; 繼續這局 is not),
-  // unless the player chose 不再提示; 選單 → 魔晶怎麼拿 still opens it.
+  // unless the player chose 不再提示 (正式介面's 設定 turns it back on).
   if (!measure && params.hint && !loadTownHintOff()) g.showTownHint();
   if (measure) {
     g.focusBattle();

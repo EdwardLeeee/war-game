@@ -35,7 +35,7 @@ const measure = (page: Page) =>
     const army = document.querySelector(".army-btn")?.getBoundingClientRect();
     const topBar = Math.max(...[...document.querySelectorAll(".top-right button, .res-bar")].map((e) => e.getBoundingClientRect().bottom));
     // A cost of two resources, or 要先蓋 and the building: on two lines.
-    const oneLine = [...document.querySelectorAll<HTMLElement>(".cmds .b .sub")].filter((s) => /[糧木金晶]\d+.*[糧木金晶]\d+|要先蓋/.test(s.textContent ?? "") && !(s.innerText.includes("\n"))).map((s) => s.textContent);
+    const oneLine = [...document.querySelectorAll<HTMLElement>(".cmds .b .sub")].filter((s) => /[糧木金]\d+.*[糧木金]\d+|要先蓋/.test(s.textContent ?? "") && !(s.innerText.includes("\n"))).map((s) => s.textContent);
     return { cols5: document.querySelector(".cmds")?.classList.contains("cols5") ?? false, top: document.querySelector(".cmds")?.getBoundingClientRect().top ?? 0, armyBottom: army === undefined ? 0 : army.bottom, topBar, cut, small, oneLine };
   });
 

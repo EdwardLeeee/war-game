@@ -96,11 +96,6 @@
   margin-right: auto;
 }
 
-/* D-135 (R15-01): without crystal its item is hidden (flex above would show it). */
-:root[data-ui="r6"] .res-bar .r[hidden] {
-  display: none;
-}
-
 :root[data-ui="r6"] .res-bar .r small {
   font-size: 12px;
   font-weight: 400;
@@ -2052,9 +2047,6 @@
 :root[data-ui="r6"]:not([data-theme="b"]) .res-bar .ic.gold {
   color: #f2cf57;
 }
-:root[data-ui="r6"]:not([data-theme="b"]) .res-bar .ic.crys {
-  color: #7fe6f0;
-}
 
 :root[data-ui="r6"]:not([data-theme="b"]) .b {
   color: var(--ink);
@@ -2230,9 +2222,6 @@
 }
 :root[data-ui="r6"][data-theme="b"] .res-bar .ic {
   color: var(--gold);
-}
-:root[data-ui="r6"][data-theme="b"] .res-bar .ic.crys {
-  color: #7fe6f0;
 }
 :root[data-ui="r6"][data-theme="b"] .b .ic {
   color: var(--gold);

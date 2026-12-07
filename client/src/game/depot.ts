@@ -7,17 +7,14 @@
 // their wood to the main city.
 //
 // +: one at a time; idle villagers first, then those gathering another resource, nearest to
-// the depot first. Never those on the crystal vein (sent there by hand only, GDD §4) or building
-// or repairing. Wood, gold and crystal go to the nearest tree, gold mine or crystal vein within
-// DEPOT_REACH of the depot; food to the nearest farm nobody works, else berries. Food, wood and gold
+// the depot first. Never those building or repairing. Wood and gold go to the nearest tree or gold
+// mine within DEPOT_REACH of the depot; food to the nearest farm nobody works, else berries. Food, wood and gold
 // only where this depot is the nearest one taking it (ceo 2026-12-01: a granary by the main city sent
 // its villager to a field nearer the main city, counted there, and its own count never moved — on the
 // real simulation, client's probe on main 64e7d5be); none such: nobody goes, and it says so.
 // −: the one gathering here farthest from the depot (ceo 2026-10-07), sent to gather what 經濟分配 is shortest of
 // besides this resource (the user 2026-12-02, A: given back to the ratio, it was often sent straight back here, and the
 // count never moved); takeTarget.
-// The mine's 晶 row (the user 2026-10-20: 「礦場目前不能把村民叫過去採集晶礦，要修一下」): its +
-// is a player's own order like a tap on the vein, so the economy ratio leaves the villager there.
 
 import { BuildingType, NodeKind, Resource } from "../sim.ts";
 
@@ -25,16 +22,16 @@ import { BuildingType, NodeKind, Resource } from "../sim.ts";
 export const DEPOT_REACH = 10;
 
 /** The resources a depot row is shown for. */
-export const DEPOT_RESOURCES: readonly Resource[] = [Resource.Food, Resource.Wood, Resource.Gold, Resource.Crystal];
+export const DEPOT_RESOURCES: readonly Resource[] = [Resource.Food, Resource.Wood, Resource.Gold];
 
 /** A depot row's word for its resource, as the resource bar writes it. */
-export const DEPOT_WORD: Record<number, string> = { [Resource.Food]: "糧", [Resource.Wood]: "木", [Resource.Gold]: "金", [Resource.Crystal]: "晶" };
+export const DEPOT_WORD: Record<number, string> = { [Resource.Food]: "糧", [Resource.Wood]: "木", [Resource.Gold]: "金" };
 
 /** The resource rows the panel of this building of ours shows: none for the main city (D-070). */
-export function panelResources(type: number, accepts: readonly number[], crystal = true): Resource[] {
+export function panelResources(type: number, accepts: readonly number[]): Resource[] {
   if (type === BuildingType.MainCity) return [];
-  // D-135: without crystal the mine still takes it in the tables (always 0), but has no 晶 row.
-  return DEPOT_RESOURCES.filter((r) => accepts.includes(r) && (crystal || r !== Resource.Crystal));
+  // D-135: the mine still takes crystal in the tables (always 0), but has no 晶 row.
+  return DEPOT_RESOURCES.filter((r) => accepts.includes(r));
 }
 
 /** One own villager as the depot panel needs it (cells). */
@@ -47,7 +44,7 @@ export interface Worker {
   /** Where it gathers: the node's cell centre or the farm's centre; null when it gathers nothing. */
   at: { x: number; y: number } | null;
   idle: boolean;
-  /** Building, repairing or on the crystal vein: a tap on a depot never sends it elsewhere. */
+  /** Building or repairing: a tap on a depot never sends it elsewhere. */
   busy: boolean;
 }
 
@@ -94,7 +91,7 @@ export function pickToSend(workers: readonly Worker[], depot: Depot, resource: R
   const free = workers.filter((w) => !w.busy);
   const idle = free.filter((w) => w.idle).sort(nearestFirst(depot));
   if (idle.length > 0) return idle[0].id;
-  const others = free.filter((w) => !w.idle && w.gathers !== null && w.gathers !== resource && w.gathers !== Resource.Crystal).sort(nearestFirst(depot));
+  const others = free.filter((w) => !w.idle && w.gathers !== null && w.gathers !== resource).sort(nearestFirst(depot));
   return others[0]?.id ?? null;
 }
 
@@ -124,9 +121,9 @@ export interface DepotFarm {
 
 export type SendTarget = { node: number } | { farm: number } | { error: string };
 
-const NODE_FOR: Partial<Record<Resource, number>> = { [Resource.Wood]: NodeKind.Tree, [Resource.Gold]: NodeKind.GoldMine, [Resource.Crystal]: NodeKind.CrystalVein };
-// One depot row each: food the granary's, wood the lumber camp's, gold and crystal the mine's (the main city has none, D-070).
-const NOTHING_NEAR: Partial<Record<Resource, string>> = { [Resource.Wood]: "這座伐木場附近沒有樹", [Resource.Gold]: "這座礦場附近沒有金礦", [Resource.Crystal]: "附近沒有晶脈" };
+const NODE_FOR: Partial<Record<Resource, number>> = { [Resource.Wood]: NodeKind.Tree, [Resource.Gold]: NodeKind.GoldMine };
+// One depot row each: food the granary's, wood the lumber camp's, gold the mine's (the main city has none, D-070).
+const NOTHING_NEAR: Partial<Record<Resource, string>> = { [Resource.Wood]: "這座伐木場附近沒有樹", [Resource.Gold]: "這座礦場附近沒有金礦" };
 export const NO_FARM_TEXT = "這座糧倉附近沒有空田";
 
 /** The resources 經濟分配 shares out, in its order (sim economy.ts). */
@@ -204,8 +201,7 @@ export function shiftRatio(ratio: readonly number[], from: Resource, to: Resourc
 
 /** Where + sends a villager to gather `resource` for this depot: the nearest within DEPOT_REACH (ties: lower id). */
 export function sendTarget(depot: Depot, resource: Resource, nodes: readonly DepotNode[], farms: readonly DepotFarm[], depots: readonly Depot[]): SendTarget {
-  // Crystal keeps going where it may, the message saying where it goes (crystalSentText; the user 2026-10-20).
-  const ours = (p: { x: number; y: number }) => resource === Resource.Crystal || depotFor(p, resource, depots) === depot.id;
+  const ours = (p: { x: number; y: number }) => depotFor(p, resource, depots) === depot.id;
   const nearest = <T extends { id: number }>(list: T[], at: (t: T) => { x: number; y: number }): T | null =>
     list
       .filter((t) => ours(at(t)))
@@ -231,13 +227,4 @@ export function sendTarget(depot: Depot, resource: Resource, nodes: readonly Dep
     nodeAt,
   );
   return node !== null ? { node: node.id } : { error: NOTHING_NEAR[resource] ?? "附近沒有可以採的資源" };
-}
-
-/**
- * What + on the mine's 晶 row says (ceo 2026-10-20): sent; and when the vein is nearer another
- * building that takes crystal (the main city), that the crystal goes there, for the mine's count
- * does not grow then.
- */
-export function crystalSentText(here: number, goesTo: number | null, name: string): string {
-  return goesTo === null || goesTo === here ? "已派 1 名去採晶" : `已派 1 名去採晶，晶會送回${name}`;
 }

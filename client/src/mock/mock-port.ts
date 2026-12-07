@@ -957,7 +957,7 @@ export class MockPort implements SimPort {
    * construction stages, done, damaged, and one destroyed at GALLERY_FALL_TICK (its rubble). The
    * big city's tower (neutral, 東陸 always) last. Our culture is 你的陸 (?culture=w: 西陸).
    * Beside it the nodes: trees of both cultures and their stumps, the mines full, mined and spent,
-   * berries and veins full and spent.
+   * berries full and spent.
    */
   private setupBuildingsGallery(): void {
     const states: { progress: number; hp: number; fall?: boolean }[] = [{ progress: 100, hp: 1 }, { progress: 500, hp: 1 }, { progress: 800, hp: 1 }, { progress: 1000, hp: 1 }, { progress: 1000, hp: 0.4 }, { progress: 1000, hp: 1, fall: true }];

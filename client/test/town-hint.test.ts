@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DIAMOND, OBLIQUE, TOP } from "../src/camera/projection.ts";
-import { hintTown, nearestTown, screenDirection, townGivesLines, townHintLines, townHintTitle } from "../src/game/town-hint.ts";
+import { hintTown, nearestTown, screenDirection, TOWN_HINT_TITLE, townGivesLines, townHintLines } from "../src/game/town-hint.ts";
 import { NEUTRAL, TownSize, TownState } from "../src/sim.ts";
 
 const ME = 0;
@@ -92,48 +92,41 @@ test("開局提示：方向照畫面寫（D-132）——方形斜看、正上看
   assert.equal(screenDirection(-10, 0, DIAMOND), "左上方");
 });
 
-test("開局提示：三行字寫魔晶從哪裡來、到了要做什麼、最近的小鎮在哪裡", () => {
-  const lines = townHintLines(town(0, 29, 29), home);
+test("開局提示：三行字寫到了城鎮要做什麼、搶和治理給什麼、最近的小鎮在哪裡", () => {
+  const gives = townGivesLines(undefined);
+  const lines = townHintLines(town(0, 29, 29), home, gives);
   assert.equal(lines.length, 3);
-  assert.match(lines[0], /魔晶主要從城鎮來/);
+  assert.match(lines[0], /打倒城裡的民兵/);
   assert.match(lines[1], /搶.*治理/);
   // On the default view (方形斜看, half as tall as wide): this town is at 62° on screen, up and to the right.
   assert.equal(lines[2], "離你的主城最近的小鎮在主城的右上方，約 51 格。小地圖上閃的圓圈就是它。");
   // The diamond turns it to the right (16°).
-  assert.equal(townHintLines(town(0, 29, 29), home, false, false, DIAMOND)[2], "離你的主城最近的小鎮在主城的右邊，約 51 格。小地圖上閃的圓圈就是它。");
+  assert.equal(townHintLines(town(0, 29, 29), home, gives, false, DIAMOND)[2], "離你的主城最近的小鎮在主城的右邊，約 51 格。小地圖上閃的圓圈就是它。");
   // After core's PR A, the small town near the main city.
-  assert.equal(townHintLines(town(2, 28, 64), home)[2], "離你的主城最近的小鎮在主城的右上方，約 18 格。小地圖上閃的圓圈就是它。");
-  // A nearer small town is ours already (選單 → 魔晶怎麼拿 in the middle of a game).
-  assert.equal(townHintLines(town(0, 29, 29), home, true)[2], "離你的主城最近、可以攻下的小鎮在主城的右上方，約 51 格。小地圖上閃的圓圈就是它。");
+  assert.equal(townHintLines(town(2, 28, 64), home, gives)[2], "離你的主城最近的小鎮在主城的右上方，約 18 格。小地圖上閃的圓圈就是它。");
+  // A nearer small town is ours already.
+  assert.equal(townHintLines(town(0, 29, 29), home, gives, true)[2], "離你的主城最近、可以攻下的小鎮在主城的右上方，約 51 格。小地圖上閃的圓圈就是它。");
   // A map without small towns: the large one.
-  assert.equal(townHintLines(town(1, 48, 48, TownSize.Large), home)[2], "離你的主城最近的是一座大城，在主城的右上方，約 44 格。小地圖上閃的圓圈就是它。");
+  assert.equal(townHintLines(town(1, 48, 48, TownSize.Large), home, gives)[2], "離你的主城最近的是一座大城，在主城的右上方，約 44 格。小地圖上閃的圓圈就是它。");
 });
 
-test("開局提示：城鎮只能搶一次開著時（第七輪，D-061），第二行加上每座城一局只能搶一次；關著時不提", () => {
-  assert.equal(townHintLines(town(0, 29, 29), home, false, true)[1], "搶：馬上拿到一筆糧、金和魔晶，每座城一局只能搶一次。治理：修好之後，每分鐘都有魔晶。");
-  assert.doesNotMatch(townHintLines(town(0, 29, 29), home)[1], /只能搶一次/);
-});
-
-test("沒有魔晶時（D-135，R15-06）開局提示寫城鎮給什麼：標題「城鎮給什麼」，搶和治理各給多少照規則的數字，位置那行照舊，整張沒有「魔晶」", () => {
+test("沒有魔晶（D-135，R15-06），開局提示寫城鎮給什麼：標題「城鎮給什麼」，搶和治理各給多少照規則的數字，位置那行照舊，整張沒有「魔晶」", () => {
   const town = { id: 3, size: TownSize.Small, cellX: 30, cellY: 70 };
   const home = { cellX: 10, cellY: 80 };
   const towns = [
     { plunder: { food: 300, gold: 300 }, perMinute: { food: 100, gold: 100 }, populationCap: 20 },
     { plunder: { food: 675, gold: 675 }, perMinute: { food: 220, gold: 220 }, populationCap: 40 },
   ];
-  const lines = townHintLines(town, home, false, true, DIAMOND, townGivesLines(towns));
+  const lines = townHintLines(town, home, townGivesLines(towns), false, DIAMOND);
   assert.deepEqual(lines, [
     "帶兵打倒城裡的民兵，就能選「搶」或「治理」。",
     "搶：馬上拿到一大筆糧和金（小鎮各 300、大城各 675）。治理：修好之後，每分鐘都有糧和金（小鎮各 100、大城各 220），人口上限也會加（小鎮 20、大城 40）。",
-    townHintLines(town, home, false, true, DIAMOND)[2],
+    townHintLines(town, home, [], false, DIAMOND)[0],
   ]);
-  assert.equal(townHintTitle(false), "城鎮給什麼");
-  assert.ok([...lines, townHintTitle(false)].every((l) => !l.includes("魔晶")));
+  assert.equal(TOWN_HINT_TITLE, "城鎮給什麼");
+  assert.ok([...lines, TOWN_HINT_TITLE].every((l) => !l.includes("魔晶")));
   // Food and gold not the same: each said.
   assert.match(townGivesLines([{ ...towns[0], plunder: { food: 300, gold: 200 } }, towns[1]])[1], /^搶：馬上拿到一大筆糧和金（小鎮糧 300、金 200、大城各 675）/);
   // No towns in the rules (rules written by hand): the words without numbers.
   assert.equal(townGivesLines(undefined)[1], "搶：馬上拿到一大筆糧和金。治理：修好之後，每分鐘都有糧和金，人口上限也會加。");
-  // With crystal (an older simulation): as before.
-  assert.equal(townHintTitle(true), "魔晶從城鎮來");
-  assert.match(townHintLines(town, home)[0], /魔晶/);
 });

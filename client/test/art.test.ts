@@ -65,7 +65,6 @@ test("動作：sim 的 action 對到動作；採集看資源點；圖集沒有�
   assert.equal(animFor(ATLAS, Action.Gather, workOfNode(NodeKind.Tree)), "work_chop");
   assert.equal(animFor(ATLAS, Action.Gather, workOfNode(NodeKind.GoldMine)), "idle", "no work_mine in this atlas");
   assert.equal(animFor(ATLAS, Action.Calibrate, null), "idle", "no cast");
-  assert.equal(workOfNode(NodeKind.CrystalVein), "mine");
   assert.equal(workOfNode(NodeKind.Berries), "farm");
 });
 

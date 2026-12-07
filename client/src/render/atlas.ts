@@ -177,10 +177,6 @@ function buildAtlas(renderer: Renderer): Atlas {
     g.circle(16, 17, 11).fill(0x3d6b35).stroke({ width: 1.5, color: 0x1f3a1b });
     for (const [x, y] of [[11, 13], [19, 12], [15, 20], [22, 19]]) g.circle(x, y, 2.6).fill(0xd6304a);
   });
-  nodes[NodeKind.CrystalVein] = shape(renderer, 32, (g) => {
-    g.poly([16, 3, 22, 16, 16, 29, 10, 16]).fill(0x7af0ff).stroke({ width: 1.5, color: 0x1b6f7c });
-    g.poly([7, 12, 11, 19, 7, 26, 3, 19]).fill(0x9cf5ff).stroke({ width: 1.2, color: 0x1b6f7c });
-  });
 
   // The user's choice B (D-084): a stretch of wall, its gate dark whatever the town's colour.
   const wall = shape(renderer, 64, (g) => {

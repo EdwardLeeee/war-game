@@ -10,7 +10,7 @@ import { type StatsWorld, statsModel, withPlaces } from "../src/ui/stats/model.t
 
 type Fix = { winner: number; reason: number; ticks: number; mapSize: number; timeline: GameTimeline };
 const load = (name: string) => JSON.parse(readFileSync(new URL(`../e2e/fixtures/${name}.json`, import.meta.url), "utf8")) as Fix;
-const world = (f: Fix): StatsWorld => withPlaces({ me: 0, towns: new Map(), townCount: null, cities: [null, null], mapSize: f.mapSize, projection: DIAMOND, mapLabel: "固定地圖", crystal: false }, f.timeline);
+const world = (f: Fix): StatsWorld => withPlaces({ me: 0, towns: new Map(), townCount: null, cities: [null, null], mapSize: f.mapSize, projection: DIAMOND, mapLabel: "固定地圖" }, f.timeline);
 const count = (es: WarEvent[]) => [es.filter((e) => e.kind === "進攻").length, es.filter((e) => e.kind === "防守").length, es.filter((e) => e.kind === "團戰").length];
 const at = (es: WarEvent[], kind: string, clockText: string) => es.find((e) => e.kind === kind && eventCard(e).title === `${kind} ${clockText}`);
 

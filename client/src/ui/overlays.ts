@@ -36,7 +36,6 @@ export const REJECT_TEXT: Record<number, string> = {
   [Reject.CannotAfford]: "資源不夠",
   [Reject.PopulationCap]: "人口已滿（訓練中的也算），先蓋民居",
   [Reject.MageCap]: "法師已達上限",
-  [Reject.NoCrystal]: "魔晶不夠一發晶砲",
   [Reject.Cooldown]: "晶砲還在冷卻",
   [Reject.BadPlacement]: "這裡不能蓋",
   [Reject.QueueFull]: "訓練佇列已滿",

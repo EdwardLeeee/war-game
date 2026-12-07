@@ -19,7 +19,7 @@ test("位置：按鈕上方 6，右邊對齊按鈕右邊；左右留在視窗內
   assert.deepEqual(tipPlace({ left: 1500, right: 1556, top: 880, bottom: 930 }, { width: 360, height: 105 }, WIN, 1.5), { left: 1196, top: 766 });
 });
 
-test("字：民居的人口、箭樓幾名、哨所幾名和躲進去或駐守照規則；礦場有魔晶時寫魔晶；法師照 D-135", () => {
+test("字：民居的人口、箭樓幾名、哨所幾名和躲進去或駐守照規則；礦場不寫魔晶；法師照 D-135", () => {
   const rules = structuredClone(MOCK_RULES) as Rules;
   rules.buildings[BuildingType.House] = { ...rules.buildings[BuildingType.House], populationCap: 8 };
   assert.equal(buildingTip(rules, BuildingType.House), "人口上限 +8。");
@@ -31,10 +31,9 @@ test("字：民居的人口、箭樓幾名、哨所幾名和躲進去或駐守�
   assert.equal(buildingTip(rules, BuildingType.ArrowTower), "會自己射箭。遠程兵和法師可以躲進去（3 名）。");
   assert.equal(buildingTip(rules, BuildingType.Outpost), "視野遠，任何空地都能蓋。槍兵可以躲進去（9 名），附近可以蓋箭樓。");
   assert.equal(buildingTip(rules, BuildingType.Mine), "存放金幣。蓋在金礦旁，村民少走路。");
-  rules.features = { ...rules.features, outpostHide: false, noCrystal: false } as Rules["features"];
+  rules.features = { ...rules.features, outpostHide: false } as Rules["features"];
   rules.outpost = { ...(rules.outpost as NonNullable<Rules["outpost"]>), slots: 6 };
   assert.equal(buildingTip(rules, BuildingType.Outpost), "視野遠，任何空地都能蓋。槍兵可以駐守（6 名），附近可以蓋箭樓。");
-  assert.equal(buildingTip(rules, BuildingType.Mine), "存放金幣和魔晶。蓋在金礦旁，村民少走路。");
   assert.equal(unitTip(UnitType.Mage), "放晶砲炸一片，射完要等一下才能再射。");
   assert.equal(orderTip("攻擊：點地面或敵人：邊走邊打，或集中打它"), "點地面或敵人：邊走邊打，或集中打它");
 });

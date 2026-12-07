@@ -125,7 +125,7 @@ async function selectSpearmen(page: Page): Promise<number[]> {
 for (const size of [
   { name: "工具列展開", viewport: null, who: "村民", types: [0] },
   { name: "工具列收合", viewport: FULL_SCREEN, who: "村民", types: [0] },
-  // Soldiers add the stance button and its two lines of explanation (D-026); mages add 晶砲 and 自動施放.
+  // Soldiers add the stance button and its two lines of explanation (D-026).
   { name: "工具列展開", viewport: null, who: "全軍", types: [1, 2, 3] },
   { name: "工具列收合", viewport: FULL_SCREEN, who: "全軍", types: [1, 2, 3] },
 ]) {

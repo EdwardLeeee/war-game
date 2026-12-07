@@ -19,7 +19,6 @@ test("經濟分配: nothing goes below 0 or above 100", () => {
 
 test("costs and the game clock read plainly", () => {
   assert.equal(costText({ food: 40, wood: 20, gold: 0, crystal: 0 }), "糧40 木20");
-  assert.equal(costText({ food: 0, wood: 0, gold: 90, crystal: 50 }), "金90 晶50");
   assert.equal(clock(0), "0:00");
   assert.equal(clock(20 * 125), "2:05");
 });
@@ -35,20 +34,21 @@ test("遊戲時間：分:秒，每秒 20 tick；超過一小時分鐘繼續數�
   assert.equal(clock(20 * 3725), "62:05");
 });
 
-test("資源列：糧木金晶、人口，最後是遊戲時間；窄的畫面拿掉「時間」兩字", () => {
+test("資源列：糧木金、人口，最後是遊戲時間；窄的畫面拿掉「時間」兩字", () => {
   const h = new Int32Array(HEADER_LENGTH);
   h[H.food] = 1250;
   h[H.wood] = 200;
   h[H.gold] = 100;
+  // The header's crystal (the fake world's stock() can set it): never written (D-135).
   h[H.crystal] = 20;
   h[H.population] = 17;
   h[H.populationCap] = 20;
   h[H.tick] = 20 * 425 + 7;
   // Nothing in training: no brackets, and the last two lines are the same.
   assert.deepEqual(resourceLine(h), [
-    "糧 1250　木 200　金 100　晶 20　人口 17/20　時間 7:05",
-    "糧 1250　木 200　金 100　晶 20　人口 17/20　7:05",
-    "糧 1250　木 200　金 100　晶 20　人口 17/20　7:05",
+    "糧 1250　木 200　金 100　人口 17/20　時間 7:05",
+    "糧 1250　木 200　金 100　人口 17/20　7:05",
+    "糧 1250　木 200　金 100　人口 17/20　7:05",
   ]);
 });
 
@@ -57,14 +57,13 @@ test("資源列的人口含訓練中的兵，後面寫訓練中幾名；放不�
   h[H.food] = 200;
   h[H.wood] = 200;
   h[H.gold] = 100;
-  h[H.crystal] = 20;
   h[H.population] = 17;
   h[H.populationCap] = 20;
   h[H.tick] = 20 * 65;
   assert.deepEqual(resourceLine(h, 2), [
-    "糧 200　木 200　金 100　晶 20　人口 19/20（訓練中 2）　時間 1:05",
-    "糧 200　木 200　金 100　晶 20　人口 19/20（訓練中 2）　1:05",
-    "糧 200　木 200　金 100　晶 20　人口 19/20　1:05",
+    "糧 200　木 200　金 100　人口 19/20（訓練中 2）　時間 1:05",
+    "糧 200　木 200　金 100　人口 19/20（訓練中 2）　1:05",
+    "糧 200　木 200　金 100　人口 19/20　1:05",
   ]);
   // Full up with the queues: the line says so before the next 訓練 is refused.
   h[H.population] = 18;
@@ -79,7 +78,7 @@ test("沒有魔晶時（D-135，rules.features.noCrystal）資源列只有糧、
   h[H.population] = 6;
   h[H.populationCap] = 10;
   h[H.tick] = 20 * 65;
-  assert.deepEqual(resourceLine(h, 0, false), [
+  assert.deepEqual(resourceLine(h, 0), [
     "糧 200　木 150　金 140　人口 6/10　時間 1:05",
     "糧 200　木 150　金 140　人口 6/10　1:05",
     "糧 200　木 150　金 140　人口 6/10　1:05",
