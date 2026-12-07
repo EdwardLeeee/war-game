@@ -107,39 +107,90 @@ async function appSafeArea(page: Page): Promise<void> {
   }, SAFE);
 }
 
+type Results = { line: Record<string, unknown>; steps: { step: number; id: string; label: string; got: string[]; result: string; note: string; ticks: number; ms: number }[]; fails: string[]; machine: string[]; errors: string[] };
+
+/** Part k through, as the app's runner: each gesture the page asks for, till it says done. */
+async function walk(page: Page, k: number, info: { outputPath: (name: string) => string; attach: (name: string, o: { path: string; contentType: string }) => Promise<void> }): Promise<Results> {
+  await appSafeArea(page);
+  await page.goto(`./?test=1&walk=${k}&res=0.5`);
+  // The page loads itself again once (its scenario, opponent and speed added): read nothing meanwhile.
+  const line = () => page.evaluate(() => (window.__walk?.line ?? null) as unknown as Line | null).catch(() => null);
+  for (let guard = 0; guard < 5000; guard++) {
+    const l = await line();
+    if (l?.done === true) break;
+    const next = l?.next ?? null;
+    if (next === null) {
+      await page.waitForTimeout(50);
+      continue;
+    }
+    // As the app's slow runner (WALK_DELAY_MS before each gesture, WALK_STALL_STEP: 80 s before that step's): the page
+    // holds the game still meanwhile, so the steps come out the same (checked by hand, not in CI).
+    if (DELAY_MS > 0) await page.waitForTimeout(DELAY_MS);
+    if (l?.step === STALL_STEP) await page.waitForTimeout(80_000);
+    await perform(page, next);
+    await expect.poll(async () => (await line())?.next?.seq ?? -1, { timeout: 160_000 }).not.toBe(next.seq);
+  }
+  const r = await page.evaluate(() => (window.__walk ?? null) as unknown as Results | null);
+  if (r === null) throw new Error("no results");
+  const file = info.outputPath("walk.json");
+  writeFileSync(file, JSON.stringify(r, null, 1));
+  await info.attach("walk.json", { path: file, contentType: "application/json" });
+  console.log(`WALK ${k} line ${JSON.stringify(r.line)}`);
+  for (const s of r.steps) console.log(`WALK ${k} ${s.step} ${s.label}: ${s.result}${s.note === "" ? "" : ` ${s.note}`} (${s.ticks} tick, ${s.ms} ms)${s.result === "ok" ? "" : ` got ${s.got.join(" ")}`}`);
+  return r;
+}
+
 for (let k = 1; k <= PARTS; k++) {
   test(`走一遍第 ${k} 段（真的模擬，app 的畫面）：每一步的手勢到了、遊戲照做，沒有錯誤`, async ({ page }, info) => {
     test.skip(info.project.name !== "webkit", "the app's WebKit");
     test.setTimeout(600_000 + DELAY_MS * 60 + (STALL_STEP >= 0 ? 80_000 : 0));
-    await appSafeArea(page);
-    await page.goto(`./?test=1&walk=${k}&res=0.5`);
-    // The page loads itself again once (its scenario, opponent and speed added): read nothing meanwhile.
-    const line = () => page.evaluate(() => (window.__walk?.line ?? null) as unknown as Line | null).catch(() => null);
-    for (let guard = 0; guard < 5000; guard++) {
-      const l = await line();
-      if (l?.done === true) break;
-      const next = l?.next ?? null;
-      if (next === null) {
-        await page.waitForTimeout(50);
-        continue;
-      }
-      // As the app's slow runner (WALK_DELAY_MS before each gesture, WALK_STALL_STEP: 80 s before that step's): the page
-      // holds the game still meanwhile, so the steps come out the same (checked by hand, not in CI).
-      if (DELAY_MS > 0) await page.waitForTimeout(DELAY_MS);
-      if (l?.step === STALL_STEP) await page.waitForTimeout(80_000);
-      await perform(page, next);
-      await expect.poll(async () => (await line())?.next?.seq ?? -1, { timeout: 160_000 }).not.toBe(next.seq);
-    }
-    const r = await page.evaluate(() => window.__walk ?? null);
-    if (r === null) throw new Error("no results");
-    const file = info.outputPath("walk.json");
-    writeFileSync(file, JSON.stringify(r, null, 1));
-    await info.attach("walk.json", { path: file, contentType: "application/json" });
-    console.log(`WALK ${k} line ${JSON.stringify(r.line)}`);
-    for (const s of r.steps) console.log(`WALK ${k} ${s.step} ${s.label}: ${s.result}${s.note === "" ? "" : ` ${s.note}`} (${s.ticks} tick, ${s.ms} ms)${s.result === "ok" ? "" : ` got ${s.got.join(" ")}`}`);
+    const r = await walk(page, k, info);
     expect(r.errors, "no errors").toEqual([]);
     expect(r.machine, "nothing from the machine").toEqual([]);
     expect(r.fails, "every step as it should be").toEqual([]);
     expect((r.line as { ok: boolean }).ok).toBe(true);
   });
 }
+
+// mobile's run 47852601297 (part 7 step 14, ceo 2026-12-08): the 5th of 5 taps on 訓練槍兵 came down and up with no
+// click. Made so here (its click stopped before the page, something put on the screen as the finger goes down): the
+// line says it, what showed, and what the tutorial counts (the trains sent and refused, the queue, food, wood, people).
+test("走一遍：一下點擊沒有 click，失敗那行寫出按著時畫面出現了什麼、訓練的命令和資源", async ({ page }, info) => {
+  test.skip(info.project.name !== "webkit", "the app's WebKit");
+  test.setTimeout(300_000);
+  await page.addInitScript(() => {
+    let n = 0;
+    let drop = false;
+    window.addEventListener(
+      "pointerdown",
+      (e) => {
+        const b = e.target instanceof Element ? e.target.closest("button") : null;
+        if (b === null || !(b.textContent ?? "").startsWith("訓練槍兵") || ++n !== 5) return;
+        drop = true;
+        const d = document.createElement("div");
+        d.className = "shown-now";
+        d.style.cssText = "position:fixed;left:10px;top:10px;width:20px;height:20px;background:red;z-index:9999";
+        setTimeout(() => document.body.append(d), 0);
+      },
+      true,
+    );
+    window.addEventListener(
+      "click",
+      (e) => {
+        if (!drop) return;
+        drop = false;
+        e.stopImmediatePropagation();
+      },
+      true,
+    );
+  });
+  const r = await walk(page, 7, info);
+  const step = r.steps.find((s) => s.id === "tut-train");
+  expect(step?.got.filter((g) => g.startsWith("click@")).length, "4 clicks").toBe(4);
+  expect(r.fails).toHaveLength(1);
+  expect(r.fails[0]).toMatch(/^\d+ 訓練槍兵按 5 下：教學在 4a/);
+  expect(r.fails[0]).toMatch(/訓練送出 4 次，沒有被拒；兵營佇列 4；槍兵 0；糧 \d+ 木 \d+；人口 \d+\/\d+；30 秒內的訊息 「[^」]+」/);
+  expect(r.fails[0]).toMatch(/沒有 click；按下後出現或變了：[^；]*出現@div\.shown-now\+\d+/);
+  // The 4 taps that clicked: nothing showed before their clicks (the game held still, the pressed button's own look not counted).
+  expect(step?.got.filter((g) => g.startsWith("click 前"))).toEqual([]);
+});

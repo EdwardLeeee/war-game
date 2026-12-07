@@ -683,6 +683,8 @@ export class Game implements GestureHost {
   autoPopulationFull = false;
   /** The population cap at its ceiling (towns' share included), as last seen: no house adds to it. */
   populationAtCeiling = false;
+  /** The simulation's refusals, the last 20 (the tests: 走一遍 notes them on a step that failed). */
+  readonly rejections: { seq: number; reason: number; tick: number }[] = [];
   /**
    * 自動蓋民居 (auto-house.ts): why no house was sent at the last decision (null: one was), the
    * house sent and not in a snapshot yet, the spots the simulation refused, and whether its first
@@ -3189,6 +3191,8 @@ export class Game implements GestureHost {
         for (const ev of msg.events) {
           if (ev.k === "rejected") {
             this.pending.refused(ev.seq);
+            this.rejections.push({ seq: ev.seq, reason: ev.reason, tick: view.header?.[H.tick] ?? 0 });
+            if (this.rejections.length > 20) this.rejections.shift();
             const cmd = this.sent.find((c) => c.seq === ev.seq);
             // 攻城打到底's own: its town decides again.
             this.assaults.refused(ev.seq);

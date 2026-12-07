@@ -5,6 +5,7 @@ import {
   BuildingField as B,
   checkPlacement,
   type BuildingType,
+  Reject,
   type CommandBody,
   type Resource,
   HeaderField as H,
@@ -30,6 +31,10 @@ export interface GameHook {
   inspected(): { kind: string; id: number } | null;
   /** Commands posted to the simulation, oldest first. */
   sent(): unknown[];
+  /** The simulation's refusals, the last 20: the command's seq (as sent() has it), why (Reject's name), at which tick. */
+  rejections(): { seq: number; why: string; tick: number }[];
+  /** The population and the room the houses give (the top bar's 「10 /46」). */
+  pop(): { n: number; cap: number };
   camera(): { x: number; y: number; scale: number; flinging: boolean };
   /** How high a unit's body stands above its feet on the plane (×scale on screen); a tap there takes it too. */
   bodyLift(): number;
@@ -62,7 +67,7 @@ export interface GameHook {
   resume(): void;
   /** Buildings in the latest snapshot: top-left cell and footprint size. */
   /** `soldiers`: hiding inside (round 7; ours only). */
-  buildings(): { id: number; owner: number; type: number; cx: number; cy: number; size: number; progress: number; flags: number; soldiers: number; posted: number; facing: number; hp: number }[];
+  buildings(): { id: number; owner: number; type: number; cx: number; cy: number; size: number; progress: number; flags: number; soldiers: number; posted: number; facing: number; hp: number; queue: number }[];
   /** The init message the game started with (難度, time limit, who the computer plays). */
   init(): Record<string, unknown> | null;
   /** Resource nodes the player knows about, with cells. */
@@ -314,7 +319,7 @@ export function gameHook(game: Game): GameHook {
       if (b === undefined || game.view === null) return [];
       const out = [];
       for (let o = 0; o < b.length; o += BUILDING_STRIDE) {
-        out.push({ id: b[o + B.id], owner: b[o + B.owner], type: b[o + B.type], cx: b[o + B.cellX], cy: b[o + B.cellY], size: game.view.rules.buildings[b[o + B.type]]?.size ?? 1, progress: b[o + B.progress], flags: b[o + B.flags], soldiers: b[o + B.soldiers], posted: b[o + B.posted], facing: b[o + B.facing], hp: b[o + B.hp] });
+        out.push({ id: b[o + B.id], owner: b[o + B.owner], type: b[o + B.type], cx: b[o + B.cellX], cy: b[o + B.cellY], size: game.view.rules.buildings[b[o + B.type]]?.size ?? 1, progress: b[o + B.progress], flags: b[o + B.flags], soldiers: b[o + B.soldiers], posted: b[o + B.posted], facing: b[o + B.facing], hp: b[o + B.hp], queue: b[o + B.queueLength] });
       }
       return out;
     },
@@ -351,6 +356,8 @@ export function gameHook(game: Game): GameHook {
       if (game.portForTest instanceof MockPort) game.portForTest.setEconomy(e);
     },
     resources: () => game.stock(),
+    rejections: () => game.rejections.map((r) => ({ seq: r.seq, why: Object.entries(Reject).find(([, v]) => v === r.reason)?.[0] ?? String(r.reason), tick: r.tick })),
+    pop: () => ({ n: game.view?.header?.[H.population] ?? -1, cap: game.view?.header?.[H.populationCap] ?? -1 }),
     governWaits: () => game.governWaits.list(),
     autoArmy: (on) => {
       game.autoArmyOn = on;
