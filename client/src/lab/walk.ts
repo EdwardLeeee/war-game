@@ -1453,8 +1453,11 @@ function outpostTurned(s: Record<string, unknown>): Step[] {
       prepare: () => lookAt(s.outpost as number),
       gesture: () => tapBuilding(s.outpost as number, "哨所"),
       check: () => {
-        const turn = button(/^轉向/, document.querySelector(".sel-info") ?? document);
-        return g().selection().building === s.outpost && turn !== null ? "" : `選到建築 ${String(g().selection().building)}，轉向 ${turn !== null}`;
+        // The row with 轉向 (堅守's, R27): its last button.
+        const name = (b: Element) => (b.getAttribute("aria-label") ?? b.textContent ?? "").trim();
+        const row = [...document.querySelectorAll(".sel-info .sel-garrison")].find((r) => [...r.querySelectorAll("button")].some((b) => name(b) === "轉向"));
+        const last = row === undefined ? "" : name([...row.querySelectorAll("button")].at(-1) ?? row);
+        return g().selection().building === s.outpost && last === "轉向" ? "" : `選到建築 ${String(g().selection().building)}，轉向那一列最後是「${last}」`;
       },
       ticks: null,
       secs: 10,
