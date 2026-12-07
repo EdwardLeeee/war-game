@@ -9,7 +9,7 @@ import { GroupAlarms } from "../src/game/alarm.ts";
 import { ArmyBook } from "../src/game/army.ts";
 import { Charges } from "../src/game/follow.ts";
 import { nextSeq } from "../src/game/game.ts";
-import { CLEAR_WAIT_MS, canGoOn, continueLabel, ENDED_KEEP, ENDED_KEY, EndedGames, failureText, MemorySaveBackend, minuteOf, progressText, SAVE_EVERY_TICKS, SAVE_WAIT_MS, type SavedGame, type SaveBackend, SaveStore, SCREEN_VERSION, screenUsable, UPDATED_TEXT } from "../src/save/save.ts";
+import { CLEAR_WAIT_MS, canGoOn, continueLabel, ENDED_KEEP, ENDED_KEY, EndedGames, failureText, MemorySaveBackend, minuteOf, progressText, READ_WAIT_MS, SAVE_EVERY_TICKS, SAVE_WAIT_MS, type SavedGame, type SaveBackend, SaveStore, SCREEN_VERSION, screenUsable, UPDATED_TEXT, type Waiting, waitText } from "../src/save/save.ts";
 import { CELL, UnitType } from "../src/sim.ts";
 import { simBuild } from "../scripts/sim-build.ts";
 import { CallSlots } from "../src/game/call-slots.ts";
@@ -375,4 +375,77 @@ test("留給新兵的位子（＋遠程／＋法師）存進畫面狀態，「�
   const old = new CallSlots();
   old.restore(saved().screen.callSlots);
   assert.deepEqual(old.wanted(), {});
+});
+
+test("沒回的時候記在等什麼：資料庫還沒打開、在等讀取或寫入（另一種也還沒回）、排在前一個寫入後面；讀存檔也有時限，只記不放棄（ceo 2026-12-07）", async () => {
+  assert.equal(READ_WAIT_MS, 5000);
+  const notes: string[] = [];
+  const opts = (ended: EndedGames) => ({
+    saveWaitMs: 40,
+    clearWaitMs: 20,
+    readWaitMs: 30,
+    ended,
+    onLate: (what: string, _ms: number, w: Waiting) => notes.push(`${what} late: ${waitText(w)}`),
+    onLateEnd: (what: string, result: string) => notes.push(`${what} ${result}`),
+  });
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  // The database never opens (as the app's IndexedDB may): all three wait on it; the save, queued, on the clear.
+  let open: (b: SaveBackend) => void = () => {};
+  const kept = new MemorySaveBackend();
+  await kept.put(saved({ game: "old", tick: 600 }));
+  const store = new SaveStore(new Promise<SaveBackend | null>((r) => (open = r)), opts(new EndedGames(new MemoryStorage())));
+  assert.equal(store.busy(), "");
+  const read = store.load();
+  assert.equal(await store.clear(), "late");
+  assert.equal(await store.save(saved({ tick: 1200 })), false);
+  assert.deepEqual(notes, ["clear late: 在等資料庫打開", "read late: 在等資料庫打開", "save late: 排在前一個寫入後面，它在等資料庫打開"]);
+  assert.equal(store.busy(), "打開資料庫");
+  // It opens: the read answers after all (noted, not given up), the clear and the save go through; the read answers with
+  // the last write asked for (SaveStore.load).
+  open(kept);
+  assert.equal((await read)?.game, "g-1");
+  await wait(0);
+  assert.deepEqual(notes.slice(3), ["read written", "clear written", "save written"]);
+  assert.equal(store.busy(), "");
+
+  // Opened, its requests not answered: the read waits on its request, the clear on its own with the read still out.
+  notes.length = 0;
+  const held: (() => void)[] = [];
+  const stuck: SaveBackend = {
+    get: () => new Promise((r) => held.push(() => r(undefined))),
+    put: () => new Promise((r) => held.push(() => r())),
+    clear: () => new Promise((r) => held.push(() => r())),
+  };
+  const s2 = new SaveStore(Promise.resolve(stuck), opts(new EndedGames(new MemoryStorage())));
+  await wait(0);
+  const r2 = s2.load();
+  await wait(0);
+  assert.equal(await s2.clear(), "late");
+  await wait(15);
+  assert.equal(s2.busy(), "讀取、寫入");
+  assert.deepEqual(notes, ["clear late: 在等寫入，讀取也還沒回", "read late: 在等讀取，寫入也還沒回"]);
+  assert.equal(await s2.save(saved({ tick: 1800 })), false);
+  assert.deepEqual(notes.slice(2), ["save late: 排在前一個寫入後面，它在等寫入"]);
+  for (const f of held.splice(0)) f();
+  assert.equal((await r2)?.game, "g-1");
+  await wait(0);
+  for (const f of held.splice(0)) f();
+  await wait(0);
+  assert.deepEqual(notes.slice(3), ["read written", "clear written", "save written"]);
+  // In time: nothing noted.
+  notes.length = 0;
+  const r3 = s2.load();
+  await wait(0);
+  for (const f of held.splice(0)) f();
+  await r3;
+  assert.deepEqual(notes, []);
+});
+
+test("在等什麼的字", () => {
+  assert.equal(waitText({ on: "open" }), "在等資料庫打開");
+  assert.equal(waitText({ on: "read" }), "在等讀取");
+  assert.equal(waitText({ on: "write", also: "read" }), "在等寫入，讀取也還沒回");
+  assert.equal(waitText({ on: "read", also: "write" }), "在等讀取，寫入也還沒回");
+  assert.equal(waitText({ on: "queued", ahead: "write" }), "排在前一個寫入後面，它在等寫入");
 });

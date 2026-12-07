@@ -11,7 +11,7 @@ import { watchErrors } from "./helpers.ts";
 // beside it on CI: the retry's limit allows for that.
 test.describe.configure({ mode: "serial" });
 
-type Stuck = { __simStuck?: boolean; __idbStuck?: boolean; __puts?: number; __deletes?: number };
+type Stuck = { __simStuck?: boolean; __idbStuck?: boolean; __puts?: number; __deletes?: number; __gets?: number };
 const flag = (page: Page, name: keyof Stuck) => page.evaluate((n) => (window as unknown as Stuck)[n] ?? 0, name);
 const tick = (page: Page) => page.evaluate(() => window.__proto?.game?.header().tick ?? -1);
 
@@ -70,7 +70,7 @@ test.describe("手機大小", () => {
   });
 });
 
-test("IndexedDB 一直不回：開局不等清舊存檔（3 秒就開）；之後每 30 秒的存檔只留一筆在等，遊戲照跑；重來也不會卡住", async ({ page }) => {
+test("IndexedDB 一直不回：開局不等清舊存檔（3 秒就開）；之後每 30 秒的存檔只留一筆在等，遊戲照跑；重來也不會卡住；沒回的提示寫在等什麼、第幾頁、上一頁讀到一半就換掉", async ({ page }) => {
   test.setTimeout(240_000);
   const checkErrors = watchErrors(page);
   // The save's store: its deletes and puts never answer while __idbStuck (counted).
@@ -81,7 +81,18 @@ test("IndexedDB 一直不回：開局不等清舊存檔（3 秒就開）；之�
     w.__deletes = 0;
     const put = IDBObjectStore.prototype.put;
     const del = IDBObjectStore.prototype.delete;
+    const get = IDBObjectStore.prototype.get;
     const never = () => ({}) as IDBRequest;
+    // The first page's reads never answer either, and it goes before they do (as 走一遍's pages in the app: the start
+    // screen, its link, location.replace; ceo 2026-12-07).
+    const first = sessionStorage.getItem("__e2eSecond") === null;
+    sessionStorage.setItem("__e2eSecond", "1");
+    w.__gets = 0;
+    IDBObjectStore.prototype.get = function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["get"]>) {
+      if (this.name !== "game" || !first) return get.apply(this, args);
+      w.__gets = (w.__gets ?? 0) + 1;
+      return never();
+    } as IDBObjectStore["get"];
     IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["put"]>) {
       if (this.name !== "game" || !w.__idbStuck) return put.apply(this, args);
       w.__puts = (w.__puts ?? 0) + 1;
@@ -94,6 +105,10 @@ test("IndexedDB 一直不回：開局不等清舊存檔（3 秒就開）；之�
     } as IDBObjectStore["delete"];
   });
   await page.goto("./?test=1&scenario=e2e&ai=0&tps=400");
+  // 繼續上一局's read asked for, not answered: the page goes; the next one says so.
+  await expect.poll(() => flag(page, "__gets"), { timeout: 20_000 }).toBe(1);
+  await page.goto("./?test=1&scenario=e2e&ai=0&tps=400");
+  expect(await page.evaluate(() => window.__proto?.page)).toEqual({ n: 2, leftBusy: "讀取" });
   await page.locator("#start-game").tap();
   // The old save's clearing (a new game takes its place) not answered: the game starts after 3 s of it.
   await expect.poll(() => page.evaluate(() => window.__proto?.ready === true), { timeout: 40_000 }).toBe(true);
@@ -101,7 +116,8 @@ test("IndexedDB 一直不回：開局不等清舊存檔（3 秒就開）；之�
   // Asked for, maybe after the game started: 0 when read at once, once (1.5 CPUs beside a test running the simulation flat
   // out; why, not verified: the store opening late would do it, and the game does not wait for it).
   await expect.poll(() => flag(page, "__deletes"), { timeout: 20_000 }).toBe(1);
-  expect(await page.evaluate(() => window.__proto?.slow)).toContain("清掉存檔 3 秒沒回");
+  // What it waits on: its request (the database opened); this page, the second, the first left with a read under way.
+  expect(await page.evaluate(() => window.__proto?.slow)).toContainEqual(expect.stringMatching(/^清掉存檔 3 秒沒回：在等寫入；第 2 頁，開了 \d+ 秒，上一頁離開時讀取還沒回$/));
   // The saves every 30 seconds of game time (600 ticks; from a minute on): 2 of them by 1800. The clear is still under way,
   // so none reaches the store; each takes the place of the one waiting. The game goes on. 60 s: 1.5 CPUs ran some 65 ticks
   // a second here (asked for 400), 1800 in about 28 s.
@@ -110,7 +126,7 @@ test("IndexedDB 一直不回：開局不等清舊存檔（3 秒就開）；之�
   // was asked (its record exported first, 3 s at most). CI's run 47567642212: at 400 ticks a second, 3000 came 4.5 s after
   // the first save, before it was late.
   await page.evaluate(() => window.__proto?.game?.pause());
-  await expect.poll(() => page.evaluate(() => window.__proto?.slow), { timeout: 20_000 }).toContain("存檔 5 秒沒回");
+  await expect.poll(() => page.evaluate(() => window.__proto?.slow), { timeout: 20_000 }).toContainEqual(expect.stringMatching(/^存檔 5 秒沒回：排在前一個寫入後面，它在等寫入；第 2 頁，/));
   expect(await flag(page, "__puts"), "nothing written while the clear is under way").toBe(0);
   expect(await flag(page, "__deletes")).toBe(1);
   expect(await page.evaluate(() => window.__proto?.saves)).toBe(0);

@@ -34,7 +34,7 @@ import { ART_MEASURE_MS, ART_MEASURE_SCENARIO, type ArtCost, type ArtVariant, ar
 import { type LoadReport, loadLines, LoadTimes, LoadTimesBox } from "./lab/load-times.ts";
 import type { AstcSample } from "./lab/astc.ts";
 import { FrontClock } from "./front-clock.ts";
-import { canGoOn, continueLabel, failureText, openSaveDb, progressText, type SavedGame, SaveStore, SCREEN_LOST_TEXT, SCREEN_VERSION, screenUsable, UPDATED_TEXT } from "./save/save.ts";
+import { canGoOn, continueLabel, failureText, openSaveDb, progressText, type SavedGame, SaveStore, SCREEN_LOST_TEXT, SCREEN_VERSION, screenUsable, UPDATED_TEXT, waitText } from "./save/save.ts";
 import { AI_DIFFICULTIES, type AiDifficulty, BUILDING_STRIDE, MAP_MODES, type MapMode, MAX_TICKS, PROTOCOL_VERSION, type ScenarioName, TICKS_PER_SECOND, UNIT_STRIDE } from "./sim.ts";
 import { createStage, gpu, gpuLimits, hasAstc } from "./stage.ts";
 import { resFor, setBattlefieldRes } from "./battlefield-res.ts";
@@ -77,6 +77,15 @@ export interface ProtoHook {
   tutorial: () => TutorState | null;
   /** Waits that ran over their limit and were let go (the save's writes, save.ts): what, the last 10, for the tests and 走一遍's line. */
   slow: string[];
+  /** This page among the ones opened since the app (the tab) opened, from 1; what of the save's the one before left under way. */
+  page: PageNo;
+}
+
+/** This page among those opened since the app (or the tab) opened (sessionStorage), and what the one before left under way. */
+interface PageNo {
+  n: number;
+  /** 讀取, 寫入, 打開資料庫 (save.ts busy); "" for nothing. */
+  leftBusy: string;
 }
 
 /** What the last save for 繼續上一局 cost (ms): export_log's round trip (the Worker's work), and on the page's main thread building it and IndexedDB's put. */
@@ -131,12 +140,28 @@ const logs = new LogCollector(openIndexedDb(), logsUrlFor(params.test, params.lo
 void logs.flush();
 
 /** 繼續上一局 (D-083): the game being played, kept on this phone (one, the last). */
-// A write not answered in time (save.ts SAVE_WAIT_MS): noted for the tests and 走一遍's line (hook.slow); and whether it
-// got through after all (ceo 2026-12-07: mobile's run 47581711608 had both late, how they ended not known).
-const saveWord = (what: "save" | "clear") => (what === "clear" ? "清掉存檔" : "存檔");
+// A write or 繼續上一局's read not answered in time (save.ts SAVE_WAIT_MS, READ_WAIT_MS): noted for the tests and 走一遍's
+// line (hook.slow), with what it waits on and this page's place (ceo 2026-12-07: whether IndexedDB stops answering only
+// after a page let go mid-read, as 走一遍's in the app: its start screen, its link, then its own location.replace); and
+// whether it got through after all (mobile's run 47581711608 had both late, how they ended not known).
+const PAGES_KEY = "war-game.pages";
+const LEFT_BUSY_KEY = "war-game.saveBusyAtLeave";
+const pageNo: PageNo = { n: 1, leftBusy: "" };
+try {
+  const before = Number(sessionStorage.getItem(PAGES_KEY) ?? "0");
+  pageNo.n = (Number.isInteger(before) && before > 0 ? before : 0) + 1;
+  sessionStorage.setItem(PAGES_KEY, String(pageNo.n));
+  pageNo.leftBusy = sessionStorage.getItem(LEFT_BUSY_KEY) ?? "";
+  sessionStorage.removeItem(LEFT_BUSY_KEY);
+} catch {
+  // No sessionStorage: page 1, nothing known before it.
+}
+const pageText = () => `第 ${pageNo.n} 頁，開了 ${Math.round(performance.now() / 1000)} 秒${pageNo.leftBusy === "" ? "" : `，上一頁離開時${pageNo.leftBusy}還沒回`}`;
+const saveWord = (what: "save" | "clear" | "read") => (what === "clear" ? "清掉存檔" : what === "read" ? "讀存檔" : "存檔");
 const saveStore = new SaveStore(openSaveDb(), {
-  onLate: (what, ms) => slowNote(`${saveWord(what)} ${ms / 1000} 秒沒回`),
-  onLateEnd: (what, result, ms) => slowNote(result === "written" ? `${saveWord(what)} ${(ms / 1000).toFixed(1)} 秒後寫好` : `${saveWord(what)}寫不進去`),
+  onLate: (what, ms, waiting) => slowNote(`${saveWord(what)} ${ms / 1000} 秒沒回：${waitText(waiting)}；${pageText()}`),
+  onLateEnd: (what, result, ms) =>
+    slowNote(result === "written" ? `${saveWord(what)} ${(ms / 1000).toFixed(1)} 秒後${what === "read" ? "讀到" : "寫好"}` : `${saveWord(what)}${what === "read" ? "讀不到" : "寫不進去"}`),
 });
 
 /**
@@ -155,7 +180,7 @@ if (import.meta.env.PROD && __ART_TAG__ !== null && "serviceWorker" in navigator
   navigator.serviceWorker.register(`sw.js?tag=${encodeURIComponent(__ART_TAG__)}`).catch((err: unknown) => console.warn(`service worker: ${String(err)}`));
 }
 
-const hook: ProtoHook = { commit: __COMMIT__, screen: "start", ready: false, recordCode: code, logs: () => logs.list(), simBuild: __SIM_BUILD__, saved: () => saveStore.stored(), lastSave: null, saves: 0, loadTimes: () => loadTimes.report, tutorial: () => tutor?.state() ?? null, slow: [] };
+const hook: ProtoHook = { commit: __COMMIT__, screen: "start", ready: false, recordCode: code, logs: () => logs.list(), simBuild: __SIM_BUILD__, saved: () => saveStore.stored(), lastSave: null, saves: 0, loadTimes: () => loadTimes.report, tutorial: () => tutor?.state() ?? null, slow: [], page: pageNo };
 /** A wait let go (hook.slow): kept for the tests and 走一遍's line, and on the console. */
 function slowNote(note: string): void {
   hook.slow.push(note);
@@ -489,6 +514,14 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") goAway("page");
 });
 window.addEventListener("pagehide", () => goAway("page"));
+// What the save's store leaves under way as the page goes (after goAway's save): the next page notes it (pageText).
+window.addEventListener("pagehide", () => {
+  try {
+    sessionStorage.setItem(LEFT_BUSY_KEY, saveStore.busy());
+  } catch {
+    // No sessionStorage: not known.
+  }
+});
 
 /** 美術 the game on screen is drawn with: x3, x2, test, or off (none chosen, or they would not load). */
 function artInUse(): string {
