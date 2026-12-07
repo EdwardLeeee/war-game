@@ -361,6 +361,12 @@ test("九步照做到打下對手主城（R25，真模擬）：蓋兵營、練�
   await phase(page, "8c");
   await phase(page, "8d", 60_000);
   await expect.poll(async () => (await state(page))?.target ?? null).not.toBeNull();
+  // Nobody selected: those selected fell at the town (CI's run 47852992819: 2 selected, both dead 10 s after the tap on
+  // the town, which those who came after took); 8d frames 編隊 1 first, then 進駐.
+  if ((await page.evaluate(() => window.__proto?.game?.selection().units.length ?? 0)) === 0) {
+    await tapTarget(page);
+    await expect.poll(() => page.evaluate(() => window.__proto?.game?.selection().units.length ?? 0)).toBeGreaterThan(0);
+  }
   await tapTarget(page);
   await expect.poll(() => page.evaluate(() => window.__proto?.game?.mode())).toBe("enter");
   // The town's tag (進 N 名全進城): the guard order sent at the first tap. (The town's middle was framed until the tag

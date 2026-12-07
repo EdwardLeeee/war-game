@@ -187,6 +187,9 @@ function setLine(next: Next | null, done = false): void {
     machine: results.machine.slice(0, 5),
     // Waits let go (the save's writes not answered in time: an IndexedDB stuck, main.ts hook.slow).
     slow: window.__proto?.slow.slice(-3) ?? [],
+    // This page among those opened since the app opened (the start screen, its link, location.replace: 3), and what of the
+    // save's the one before left under way (ceo 2026-12-07: whether the late ones follow a page let go mid-read).
+    page: window.__proto?.page,
     waiting: next === null && !done ? waiting : "",
     tick: tickNow(),
     ok: done && results.fails.length === 0 && results.errors.length === 0 && results.machine.length === 0 && gpuLostAt === null,

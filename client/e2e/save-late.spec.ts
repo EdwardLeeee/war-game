@@ -62,7 +62,8 @@ test("局結束時清存檔沒回：回開局畫面沒有「繼續上一局」�
   // The clear asked for, not answered: the ended game let go once its wait ran out, then 繼續上一局 looked for.
   await expect.poll(() => page.evaluate(() => window.__proto?.game === undefined), { timeout: 20_000 }).toBe(true);
   expect(await page.evaluate(() => (window as unknown as Held).__deletes)).toBe(1);
-  expect(await page.evaluate(() => window.__proto?.slow)).toContain("清掉存檔 3 秒沒回");
+  // What it waits on (ceo 2026-12-07): its request, the database opened; this page the first.
+  expect(await page.evaluate(() => window.__proto?.slow)).toContainEqual(expect.stringMatching(/^清掉存檔 3 秒沒回：在等寫入；第 1 頁，開了 \d+ 秒$/));
   await page.waitForTimeout(500);
   await expect(page.locator("#start-game")).toHaveText("開始");
   await expect(resume(page), "the game that just ended, its save still on the phone").toBeHidden();
