@@ -3363,7 +3363,19 @@ export class Game implements GestureHost {
       return;
     }
     if (this.mode === "enter") return this.enterTap(x, y);
-    this.apply(tapIntents(view, view.selection, this.mode, w.x, w.y, count, this.hitRadius(), UNIT_CORE_HIT_PT / (this.camera?.scale ?? 1)));
+    this.apply(this.tapWould(x, y, count));
+  }
+
+  /**
+   * What a tap at this screen point does now, on the battlefield (as tap does it, the frame of 新手教學 aside): the
+   * tutorial frames only what a tap there takes (a villager behind the main city's picture is not: the tap takes the
+   * city).
+   */
+  tapWould(x: number, y: number, count: 1 | 2 = 1): Intent[] {
+    const view = this.view;
+    if (view === null) return [];
+    const w = this.world(x, y);
+    return tapIntents(view, view.selection, this.mode, w.x, w.y, count, this.hitRadius(), UNIT_CORE_HIT_PT / (this.camera?.scale ?? 1));
   }
 
   /**

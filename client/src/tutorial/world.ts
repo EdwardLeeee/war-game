@@ -119,30 +119,13 @@ export class TutorWorld {
     });
   }
 
-  /**
-   * The tree nearest this cell, of those `clear` keeps (on the screen, off the buttons), else of all.
-   */
-  treeNear(x: number, y: number, clear: (sx: number, sy: number) => boolean = () => true): { id: number; x: number; y: number } | null {
-    return this.treeAmong(x, y, clear) ?? this.treeAmong(x, y, () => true);
-  }
-
-  private treeAmong(x: number, y: number, clear: (sx: number, sy: number) => boolean): { id: number; x: number; y: number } | null {
-    let best: { id: number; x: number; y: number } | null = null;
-    let d = Number.POSITIVE_INFINITY;
-    const cam = this.game.camera;
+  /** The trees with wood left, at their cells' middles. */
+  trees(): { id: number; x: number; y: number }[] {
+    const out: { id: number; x: number; y: number }[] = [];
     for (const r of this.game.view?.nodes.values() ?? []) {
-      if (r[N.kind] !== NodeKind.Tree || r[N.amount] <= 0) continue;
-      if (cam !== null) {
-        const s = cam.worldToScreen((r[N.cellX] + 0.5) * TILE_PX, (r[N.cellY] + 0.5) * TILE_PX);
-        if (!clear(s.x, s.y)) continue;
-      }
-      const e = Math.hypot(r[N.cellX] + 0.5 - x, r[N.cellY] + 0.5 - y);
-      if (e < d) {
-        d = e;
-        best = { id: r[N.id], x: r[N.cellX] + 0.5, y: r[N.cellY] + 0.5 };
-      }
+      if (r[N.kind] === NodeKind.Tree && r[N.amount] > 0) out.push({ id: r[N.id], x: r[N.cellX] + 0.5, y: r[N.cellY] + 0.5 });
     }
-    return best;
+    return out;
   }
 
   isTree(node: number): boolean {

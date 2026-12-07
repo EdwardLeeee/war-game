@@ -200,6 +200,8 @@ export class Tutor implements TutorHooks {
       },
       send: (event) => this.send(event),
       clear: (sx, sy) => this.clearAt(sx, sy),
+      onScreen: (sx, sy) => sx >= 0 && sx <= innerWidth && sy >= 0 && sy <= innerHeight,
+      tapWould: (sx, sy) => this.game.tapWould(sx, sy),
       memo: this.memo,
     };
   }
