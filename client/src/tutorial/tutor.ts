@@ -86,6 +86,8 @@ export class Tutor implements TutorHooks {
   private confirm: HTMLElement | null = null;
   private cardKey = "";
   private target: Shape | null = null;
+  /** The framed element and where its frame was drawn: kept while its button is pressed (drawLayer). */
+  private framed: { el: Element; shape: Shape } | null = null;
   private targetLabel: string | null = null;
   private offScreen: { x: number; y: number } | null = null;
   /** The target's place in cells while it is off the screen (帶我去看). */
@@ -475,6 +477,14 @@ export class Tutor implements TutorHooks {
     const done = this.doneAt !== null || this.finished;
     const spec = done || this.confirm !== null ? null : this.phase.target(c);
     let shape = this.shapeOf(spec);
+    // A framed button pressed moves under the finger (ui/press.ts's is-pressed; r6.css: A 3 px down, B to 95 %, 120 ms
+    // each way): its frame stays where it was. Else each tap on it drew the whole mask and ring again, as it went down and
+    // as it came back, before its click (every framed tap of part 7 in mobile's runs 47887734344, 47887739602 and
+    // 47887747790); WebKit takes content that shows during a tap for a hover and may send no click (press-hold.ts).
+    if (spec !== null && "el" in spec && spec.el !== null && shape !== null) {
+      if (this.framed?.el === spec.el && pressedNow(spec.el)) shape = this.framed.shape;
+      else this.framed = { el: spec.el, shape };
+    }
     const W = innerWidth;
     const H = innerHeight;
     // Off the screen (a place on the battlefield): a tag at the edge instead of a frame, and 帶我去看.
@@ -666,4 +676,12 @@ export class Tutor implements TutorHooks {
     });
     this.confirm = wrap;
   }
+}
+
+/** A button pressed, or going back after it (its transform still easing): what is in it is not where it rests. */
+function pressedNow(e: Element): boolean {
+  const b = e.closest(".b");
+  if (b === null) return false;
+  if (b.classList.contains("is-pressed")) return true;
+  return typeof b.getAnimations === "function" && b.getAnimations().some((a) => (a as { transitionProperty?: string }).transitionProperty === "transform");
 }
