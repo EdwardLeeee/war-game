@@ -234,6 +234,8 @@ let planned = 0;
 const counts = { movedCount: 0, pressedPx: 0, miss: 0, bad: 0, scenesMissed: 0, covered: 0, layout: 0, late: 0 };
 /** The step WebGL was lost at (the game paused for good, its picture gone): what is measured after it is not counted. */
 let gpuLostAt: number | null = null;
+/** The step's pointer events so far, as the line says them. */
+let tapsNow: string | null = null;
 function setLine(next: Next | null, done = false): void {
   const moved = results.steps.flatMap((s) => s.moved.filter((m) => m.judged && m.known === undefined)).slice(0, 5);
   // KNOWN's (R28), each with the most measured: never hidden (ceo 2026-11-28).
@@ -266,6 +268,8 @@ function setLine(next: Next | null, done = false): void {
     late: counts.late,
     // WebGL lost (the machine's memory): the step; not ok, what came after not counted as the buttons' (ceo 2026-12-01).
     gpuLost: gpuLostAt,
+    // This step's pointer events so far, "down/up/cancel" (null between steps): a runner that gives up says what came.
+    taps: tapsNow,
     ok: counts.movedCount === 0 && counts.miss === 0 && counts.bad === 0 && results.errors.length === 0 && counts.scenesMissed === 0 && counts.covered === 0 && counts.layout === 0 && gpuLostAt === null,
     done,
   };
@@ -862,8 +866,17 @@ const LATE_PRESS_PX = 4;
 /** A step that timed out: where it asked for its taps and how many never came (they may come in the next step). */
 let owed: { x: number; y: number; left: number } | null = null;
 
+/**
+ * A step whose taps stopped coming, given up this long after the last pointer event (one came at least): mobile's run
+ * 47867706566, part 3 step 4 (軍團：多要 1 名遠程兵 ×10) tapped in 8.1 s, then the page waited for an up that never came
+ * (30 s and 15 s a tap) while the runner gave up 60 s after its taps, the page's line all it had (ceo 2026-12-08).
+ */
+const QUIET_MS = 20_000;
+/** The line's counts written this long after the last pointer event: not while a finger is on the screen. */
+const TAPS_LINE_MS = 1500;
+
 /** The runner taps (x, y) `times` times: resolves when it has, or with the taps' misses. */
-async function tapStep(id: string, x: number, y: number, times: number, gap: number, target: HTMLElement | null): Promise<{ missed: string[]; gone: string[]; late: string[]; lateOn: string[]; timedOut: boolean }> {
+async function tapStep(id: string, x: number, y: number, times: number, gap: number, target: HTMLElement | null): Promise<{ missed: string[]; gone: string[]; late: string[]; lateOn: string[]; timedOut: boolean; short: string }> {
   const missed: string[] = [];
   const goneTaps: string[] = [];
   const late: string[] = [];
@@ -890,17 +903,67 @@ async function tapStep(id: string, x: number, y: number, times: number, gap: num
     }
   };
   document.addEventListener("pointerup", up, true);
+  // Every pointer event of the step (a late one of the step before too), and each finger down with no up or cancel yet:
+  // its tap's number and the button it went down on.
+  const kinds = { down: 0, up: 0, cancel: 0 };
+  const open = new Map<number, { n: number; btn: Element | null }>();
+  const noUp: { n: number; btn: Element | null }[] = [];
+  let lastAt = 0;
+  const pointer = (e: Event) => {
+    if (!(e instanceof PointerEvent)) return;
+    lastAt = performance.now();
+    const was = open.get(e.pointerId);
+    if (e.type === "pointerdown") {
+      kinds.down++;
+      if (was !== undefined) noUp.push(was);
+      open.set(e.pointerId, { n: kinds.down, btn: e.target instanceof Element ? e.target.closest("button") : null });
+    } else {
+      if (e.type === "pointerup") kinds.up++;
+      else kinds.cancel++;
+      open.delete(e.pointerId);
+    }
+  };
+  for (const t of ["pointerdown", "pointerup", "pointercancel"]) document.addEventListener(t, pointer, true);
   // next is null a moment before it comes again, so a runner waiting for null after its taps sees it.
   await sleep(250);
-  setLine({ seq: ++seq, id, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, times, gap });
+  const next = { seq: ++seq, id, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, times, gap };
+  tapsNow = "0/0/0";
+  setLine(next);
   const t0 = performance.now();
-  while (got < times && performance.now() - t0 < stepTimeoutMs(times)) await sleep(30);
+  const counted = () => `${kinds.down}/${kinds.up}/${kinds.cancel}`;
+  let quiet = false;
+  while (got < times && performance.now() - t0 < stepTimeoutMs(times)) {
+    await sleep(30);
+    const since = performance.now() - lastAt;
+    if (lastAt > 0 && since > QUIET_MS) {
+      quiet = true;
+      break;
+    }
+    if (lastAt > 0 && since > TAPS_LINE_MS && tapsNow !== counted()) {
+      tapsNow = counted();
+      setLine(next);
+    }
+  }
+  for (const t of ["pointerdown", "pointerup", "pointercancel"]) document.removeEventListener(t, pointer, true);
   document.removeEventListener("pointerup", up, true);
+  // What did not come, said with the step (its -detail line): the downs, ups and cancels, each tap down with no up (and
+  // its button gone from the page since: its up went to it, not to the page), the taps that never came down.
+  const left = [...noUp, ...open.values()];
+  const short =
+    got >= times
+      ? ""
+      : [
+          `${quiet ? `最後一下後 ${QUIET_MS / 1000} 秒沒有再來` : "逾時"}：收到 down ${kinds.down}、up ${kinds.up}、cancel ${kinds.cancel}（要 ${times} 下）`,
+          ...left.map((o) => `第 ${o.n} 下沒有 up${o.btn !== null && !o.btn.isConnected ? "（按下的按鈕已經不在頁面上）" : ""}`),
+          ...(kinds.cancel > 0 ? [`${kinds.cancel} 下是 cancel（沒有 up，也沒有 click）`] : []),
+          ...(kinds.down < times ? [`少 ${times - kinds.down} 下 down（點擊沒到頁面）`] : []),
+        ].join("；");
+  tapsNow = null;
   setLine(null);
   // Owed now: this step's taps that never came; else what the step before still owes.
   owed = got < times ? { x, y, left: times - got } : before !== null && before.left > 0 ? before : null;
   counts.late += late.length;
-  return { missed, gone: goneTaps, late, lateOn, timedOut: got < times };
+  return { missed, gone: goneTaps, late, lateOn, timedOut: got < times, short };
 }
 
 /** The step's load (StepRecord.load); `tick0`: the world's tick as it began (how far the game went meanwhile). */
@@ -1063,7 +1126,7 @@ function buildingScene(type: number, name: string): Scene {
         const t = await tapStep(`setup:${name}`, at.x, at.y, 1, GAP_MS, null);
         await until(() => g.selection().building === id || g.selection().units.length > 0, 3000);
         if (g.selection().building === id) break;
-        tried += `${t.timedOut ? "沒有人點" : `點了（${Math.round(at.x)},${Math.round(at.y)}）選到 ${JSON.stringify(g.selection())}`}；`;
+        tried += `${t.timedOut ? `沒點到（${t.short}）` : `點了（${Math.round(at.x)},${Math.round(at.y)}）選到 ${JSON.stringify(g.selection())}`}；`;
         g.select([]);
         await frame();
       }
@@ -1130,7 +1193,7 @@ function townScene(name: string, pick: (t: { owner: number }, me: number) => boo
       const at = g.cellToScreen(free.cx, free.cy);
       const tap = await tapStep(`setup:${name}`, at.x, at.y, 1, GAP_MS, null);
       if (!(await until(() => document.querySelector(".sel-info:not([hidden]) .sel-head") !== null))) {
-        why = tap.timedOut ? `點${name}沒有人點（逾時）` : `點了${name}（${Math.round(at.x)},${Math.round(at.y)}）沒有打開它的面板`;
+        why = tap.timedOut ? `點${name}沒點到（${tap.short}）` : `點了${name}（${Math.round(at.x)},${Math.round(at.y)}）沒有打開它的面板`;
         return false;
       }
       await settle();
@@ -1672,7 +1735,7 @@ async function runScene(scene: Scene): Promise<void> {
       m.known = k.r28;
       if (m.kind === "layout") results.knownSeen.push({ r28: k.r28, scene: scene.name, tapped: label, key: m.key, px });
     }
-    const note = tap.timedOut ? "沒點滿（逾時）" : typeof reaction === "string" ? reaction : await reaction.after(before, times);
+    const note = tap.timedOut ? `沒點滿（${tap.short}）` : typeof reaction === "string" ? reaction : await reaction.after(before, times);
     const rec: StepRecord = {
       step: stepNo,
       scene: scene.name,
@@ -1701,8 +1764,9 @@ async function runScene(scene: Scene): Promise<void> {
     counts.movedCount += moved.filter((m) => m.judged && m.known === undefined).length;
     counts.pressedPx = Math.max(counts.pressedPx, pressed);
     counts.miss += tap.missed.length + (tap.timedOut ? 1 : 0);
-    if (rec.reaction === "bad" && rec.reactionKind === "changed" && !PLUSMINUS.test(label)) rec.reaction = "unknown";
-    if (rec.reaction === "bad" && rec.reactionKind === "changed") rec.reactionNote = `加減類按了沒造成變化（${rec.reactionNote}）`;
+    // Not tapped as asked (沒點滿): said as it is, not as a button that changed nothing.
+    if (rec.reaction === "bad" && rec.reactionKind === "changed" && !tap.timedOut && !PLUSMINUS.test(label)) rec.reaction = "unknown";
+    if (rec.reaction === "bad" && rec.reactionKind === "changed" && !tap.timedOut) rec.reactionNote = `加減類按了沒造成變化（${rec.reactionNote}）`;
     // A named exception (REACTION_EXCEPTIONS): its reaction only, listed; its place was measured above as every other's.
     const excused = rec.reaction === "bad" ? REACTION_EXCEPTIONS.find((e) => e.scene === scene.name && e.label.test(label) && e.note.test(rec.reactionNote)) : undefined;
     if (excused !== undefined) {

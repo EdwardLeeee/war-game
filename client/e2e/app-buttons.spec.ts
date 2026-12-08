@@ -16,7 +16,7 @@ test.use({ viewport: { width: 932, height: 430 }, deviceScaleFactor: 3, isMobile
 // The parts side by side in CI's shards (each its own game).
 test.describe.configure({ mode: "parallel" });
 
-type Line = { step: number; next: { seq: number; id: string; x: number; y: number; times: number; gap: number } | null; done: boolean; ok: boolean; late?: number; gpuLost?: number | null };
+type Line = { step: number; next: { seq: number; id: string; x: number; y: number; times: number; gap: number } | null; done: boolean; ok: boolean; late?: number; gpuLost?: number | null; taps?: string | null; bad?: number };
 
 /** The safe area as the app has it (WebKit here has none): the page's --safe-* (style.css), as the page loads. */
 async function appSafeArea(page: Page): Promise<void> {
@@ -162,4 +162,63 @@ test("點擊晚到（ceo 2026-12-01；mobile 的 run 46607747140：一下點了 
   expect(rec?.missed, "not a miss of this step").toEqual([]);
   expect(rec?.moved.filter((m) => m.late === true && m.judged), "the pressed look where it landed not judged").toEqual([]);
   expect((r.line as Line).late).toBe(1);
+});
+
+test("一下的 up 沒到頁面（mobile 的 run 47867706566：第 3 部分第 4 步 ×10，點完頁面一直等，runner 60 秒後放棄）：那一行寫出收到幾個 down／up／cancel；最後一下後 20 秒放棄這一步，寫出第幾下沒有 up，接著下一步", async ({ page }, info) => {
+  test.skip(info.project.name !== "webkit", "the app's WebKit");
+  test.setTimeout(240_000);
+  await appSafeArea(page);
+  // The 5th up of the taps asked for after the flag is set kept from the page (as one sent to a button taken out of it).
+  await page.addInitScript(() => {
+    let ups = 0;
+    window.addEventListener(
+      "pointerup",
+      (e) => {
+        const w = window as unknown as { __dropUp?: number };
+        if (w.__dropUp === undefined) return;
+        if (++ups === w.__dropUp) e.stopImmediatePropagation();
+      },
+      true,
+    );
+  });
+  await page.goto("./?test=1&mock=1&stable=1&market=1&tps=20&outpost=1&hide=1&part=1/4");
+  const line = () => page.evaluate(() => (window.__stableButtons?.line ?? null) as Line | null);
+  let dropped: { seq: number; id: string; at: number } | null = null;
+  for (let guard = 0; guard < 2000 && dropped === null; guard++) {
+    const l = await line();
+    if (l?.done === true) break;
+    const next = l?.next ?? null;
+    if (next === null) {
+      await page.waitForTimeout(50);
+      continue;
+    }
+    const drop = next.times === 10 && !next.id.startsWith("setup:");
+    if (drop) await page.evaluate(() => ((window as unknown as { __dropUp?: number }).__dropUp = 5));
+    for (let i = 0; i < next.times; i++) {
+      await page.touchscreen.tap(next.x, next.y);
+      if (i < next.times - 1) await page.waitForTimeout(next.gap);
+    }
+    if (drop) {
+      dropped = { seq: next.seq, id: next.id, at: Date.now() };
+      break;
+    }
+    await expect.poll(async () => (await line())?.next?.seq ?? -1, { timeout: 70_000 }).not.toBe(next.seq);
+  }
+  if (dropped === null) throw new Error("no step of 10 taps");
+  // Waiting, the line says what came (written once no finger is on the screen).
+  await expect.poll(async () => (await line())?.taps, { timeout: 10_000 }).toBe("10/9/0");
+  expect((await line())?.next?.seq).toBe(dropped.seq);
+  // Given up 20 s after the last tap (not 30 s and 15 s a tap); its record comes after its reaction is read, then the next
+  // step is asked for.
+  const given = () => page.evaluate(() => window.__stableButtons?.steps.find((s) => s.reactionNote.startsWith("沒點滿")) ?? null);
+  await expect.poll(async () => (await given()) !== null, { timeout: 40_000 }).toBe(true);
+  const waited = Date.now() - dropped.at;
+  const rec = await given();
+  console.log(`STABLE dropped up ${Math.round(waited / 1000)} s ${rec?.scene}/${rec?.label}×${rec?.times} ${rec?.reaction} ${rec?.reactionNote}`);
+  expect(waited, "given up about 20 s after the last tap").toBeGreaterThan(19_000);
+  expect(rec?.reaction).toBe("bad");
+  expect(rec?.reactionNote).toBe("沒點滿（最後一下後 20 秒沒有再來：收到 down 10、up 9、cancel 0（要 10 下）；第 5 下沒有 up）");
+  await expect.poll(async () => (await line())?.next?.seq ?? -1, { timeout: 30_000 }).toBeGreaterThan(dropped.seq);
+  expect((await line())?.taps, "the next step's own count").toBe("0/0/0");
+  expect((await line())?.bad).toBe(1);
 });
