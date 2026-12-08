@@ -142,6 +142,78 @@ test("第 1、2 步照做（R25）：拖、縮放、按地圖、點小地圖打�
   check();
 });
 
+// A framed button pressed goes 3 px down (A) or to 95 % (B), eased 120 ms each way (ui/press.ts, r6.css): the frame stayed
+// on it, drawing the whole mask and ring again as it went down and as it came back, before its click (every framed tap
+// in mobile's runs 47887734344, 47887739602, 47887747790). Pressed here as a finger does (pointerdown, then let go
+// with no tap: pointercancel); the frame's elements watched from the press till the button is back where it was.
+for (const theme of ["a", "b"]) {
+  test(`框住的按鈕按著、放開時，框不重畫（介面風格 ${theme.toUpperCase()}）：遮罩和框還是原來那些元素`, async ({ page }) => {
+    test.setTimeout(120_000);
+    const check = watchErrors(page);
+    await page.addInitScript((t) => window.localStorage.setItem("war-game.proto.theme", t), theme);
+    await open(page);
+    await startTutorial(page);
+    expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
+    await drag(page, { x: 420, y: 200 }, { x: 520, y: 170 });
+    await pinch(page, { x: 460, y: 190 }, 80, 140);
+    await expect.poll(async () => (await state(page))?.target?.box.x ?? -1).toBeGreaterThanOrEqual(59);
+    await frames(page);
+    await page.waitForTimeout(300);
+    const r = await page.evaluate(async () => {
+      const layer = document.querySelector(".tut-layer");
+      const btn = document.querySelector<HTMLElement>(".map-btn");
+      if (layer === null || btn === null) return null;
+      const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+      const frame = () => new Promise((done) => requestAnimationFrame(done));
+      const nodes = () => [...layer.querySelectorAll("*")];
+      const box = () => {
+        const b = btn.getBoundingClientRect();
+        return [b.x, b.y, b.width, b.height].map((v) => Math.round(v * 10) / 10).join(",");
+      };
+      // A busy WebKit may draw no frame for a while: the button's easing waited for, 5 s at most.
+      const until = async (ok: () => boolean) => {
+        const t0 = performance.now();
+        while (!ok() && performance.now() - t0 < 5000) await frame();
+        return ok();
+      };
+      const first = nodes();
+      const rest = box();
+      await wait(300);
+      const still = nodes().length === first.length && nodes().every((n, i) => n === first[i]);
+      let changes = 0;
+      const watch = new MutationObserver((list) => {
+        changes += list.length;
+      });
+      watch.observe(layer, { childList: true, subtree: true, attributes: true });
+      const at = btn.getBoundingClientRect();
+      const finger = { bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true, clientX: at.x + at.width / 2, clientY: at.y + at.height / 2 };
+      btn.dispatchEvent(new PointerEvent("pointerdown", finger));
+      const moved = await until(() => box() !== rest);
+      const pressed = btn.classList.contains("is-pressed");
+      await wait(200);
+      const whileDown = changes + watch.takeRecords().length;
+      btn.dispatchEvent(new PointerEvent("pointercancel", finger));
+      const back = await until(() => !btn.classList.contains("is-pressed") && btn.getAnimations().length === 0 && box() === rest);
+      await wait(200);
+      changes += watch.takeRecords().length;
+      watch.disconnect();
+      return { still, ring: layer.querySelectorAll(".tut-ring").length, moved, pressed, back, whileDown, changes, after: nodes().every((n, i) => n === first[i]) };
+    });
+    expect(r, theme).not.toBeNull();
+    // Unpressed, nothing is drawn again; pressed, the button moves; let go, back where it was; the frame not touched.
+    expect(r?.still, `${theme}: still before`).toBe(true);
+    expect(r?.ring, theme).toBe(1);
+    expect(r?.pressed, theme).toBe(true);
+    expect(r?.moved, `${theme}: the press moves the button`).toBe(true);
+    expect(r?.whileDown, `${theme}: the frame not drawn again while pressed`).toBe(0);
+    expect(r?.back, `${theme}: the button back where it was`).toBe(true);
+    expect(r?.changes, `${theme}: nor as it comes back`).toBe(0);
+    expect(r?.after, theme).toBe(true);
+    expect((await state(page))?.phase).toBe("1");
+    check();
+  });
+}
+
 test("每一步都可以跳過（R25）：跳過時放進後面要用的（兵營、槍兵、小隊清掉、小鎮、攻城砲），最後是教學完成，回開局畫面", async ({ page }) => {
   test.setTimeout(240_000);
   const check = watchErrors(page);
