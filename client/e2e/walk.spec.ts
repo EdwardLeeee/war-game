@@ -189,7 +189,11 @@ test("走一遍：一下點擊沒有 click，失敗那行寫出按著時畫面�
   expect(step?.got.filter((g) => g.startsWith("click@")).length, "4 clicks").toBe(4);
   expect(r.fails).toHaveLength(1);
   expect(r.fails[0]).toMatch(/^\d+ 訓練槍兵按 5 下：教學在 4a/);
-  expect(r.fails[0]).toMatch(/訓練送出 4 次，沒有被拒；兵營佇列 4；槍兵 0；糧 \d+ 木 \d+；人口 \d+\/\d+；30 秒內的訊息 「[^」]+」/);
+  // The 4 sent, none refused, each in the queue or trained: as far as the step's ticks went (a slow machine runs its 300
+  // ticks and the first one comes out, the queue 3 and 1 spearman: run 48090442645).
+  const train = /訓練送出 4 次，沒有被拒；兵營佇列 (\d+)；槍兵 (\d+)；糧 \d+ 木 \d+；人口 \d+\/\d+；30 秒內的訊息 「[^」]+」/.exec(r.fails[0]);
+  expect(train, r.fails[0]).not.toBeNull();
+  expect(Number(train?.[1]) + Number(train?.[2]), "queue + spearmen").toBe(4);
   expect(r.fails[0]).toMatch(/沒有 click；按下後出現或變了：[^；]*出現@div\.shown-now\+\d+/);
   // The 4 taps that clicked: nothing showed before their clicks (the game held still, the pressed button's own look not counted).
   expect(step?.got.filter((g) => g.startsWith("click 前"))).toEqual([]);
