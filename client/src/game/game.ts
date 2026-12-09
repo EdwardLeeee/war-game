@@ -29,6 +29,7 @@ import { attachPointer } from "../input/pointer.ts";
 import { CURSOR_KINDS, cursorFor, type CursorKind } from "../input/cursor.ts";
 import { attachViewScroll, ViewScroll } from "../input/view-scroll.ts";
 import { attachHotkeys, type HotKey } from "../input/hotkeys.ts";
+import { EventTicks } from "./event-ticks.ts";
 import { enemyTooClose, type GroupOrder, oneCluster, REFORM_CLEAR_CELLS, reformCell, reformFacing, reformMode, type Spot } from "./reform.ts";
 import { type CheckResult, loadExpected, runCheck } from "../lab/determinism.ts";
 import { type Culture, cultureOf, SIEGE_ATLASES } from "../art/spec.ts";
@@ -683,6 +684,8 @@ export class Game implements GestureHost {
   autoPopulationFull = false;
   /** The population cap at its ceiling (towns' share included), as last seen: no house adds to it. */
   populationAtCeiling = false;
+  /** Each tick's events handled once (a pause sends the last tick's again: event-ticks.ts). */
+  private readonly eventTicks = new EventTicks();
   /** The simulation's refusals, the last 20 (the tests: 走一遍 notes them on a step that failed). */
   readonly rejections: { seq: number; reason: number; tick: number }[] = [];
   /**
@@ -3125,6 +3128,8 @@ export class Game implements GestureHost {
   private receive(msg: FromWorker): void {
     switch (msg.type) {
       case "ready": {
+        // A game begun or restored: its first snapshot's events are handled, whatever its tick.
+        this.eventTicks.reset();
         this.started.ready = performance.now();
         this.view = new GameView(msg.player ?? 0, msg.map, msg.rules);
         this.siegeArtAsked = false;
@@ -3188,7 +3193,7 @@ export class Game implements GestureHost {
           this.nextSave = (Math.floor(tick / SAVE_EVERY_TICKS) + 1) * SAVE_EVERY_TICKS;
           this.options.minute?.();
         }
-        for (const ev of msg.events) {
+        for (const ev of this.eventTicks.take(msg.header[H.tick], msg.events)) {
           if (ev.k === "rejected") {
             this.pending.refused(ev.seq);
             this.rejections.push({ seq: ev.seq, reason: ev.reason, tick: view.header?.[H.tick] ?? 0 });
