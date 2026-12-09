@@ -160,7 +160,7 @@
   // each with Date.now() (the simulator shares the Mac's clock with the XCUITest):
   //   "app-away <t>"      the app's willResignActive event (SceneDelegate, #590)
 //   "clock <event> <s> <t>"   the HUD's game time in seconds as app-away, hidden or pagehide came
-//   "tap <type> <label> <t>"  a pointerdown, pointerup, pointercancel or click while 繼續 is on screen
+//   "tap <type> <label> <t>"  a pointerdown, pointerup, pointercancel or click while 繼續 is on screen, or on 開始
   //   "pause <t>" / "resume <t>"   Capacitor's (scene didEnterBackground / willEnterForeground)
   //   "hidden <t>" / "visible <t>" / "pagehide <t>" / "blur <t>" / "focus <t>"
   //   "start <tick> <t>", "saved <tick> <t>"   the kept game's tick, watched for 20 s from a leave
@@ -241,9 +241,13 @@
   };
   // pointerup and pointercancel too (ceo 2026-12-01: release run 46522137398 had pointerdowns on
   // 繼續 that never became a click).
+  // And on 開始 itself (ceo 2026-12-09: runs 46426892107 and 48259369990 tapped 開始 and the start
+  // screen stayed for 10 minutes: did the page get that tap?). Only taps on that button: the
+  // start screen's other buttons (難度, 地圖; 按鈕不動 taps them) would fill the log.
+  const onStart = (target) => target instanceof Element && target.closest("#start-game") !== null;
   for (const type of ["pointerdown", "pointerup", "pointercancel", "click"]) {
     addEventListener(type, (e) => {
-      if (resumeShown()) record(`tap ${type} ${tapLabel(e.target)} ${Date.now()}`);
+      if (resumeShown() || onStart(e.target)) record(`tap ${type} ${tapLabel(e.target)} ${Date.now()}`);
     }, true);
   }
   document.addEventListener("pause", () => void leaving("pause"));

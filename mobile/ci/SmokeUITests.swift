@@ -672,18 +672,18 @@ final class SmokeUITests: XCTestCase {
         label.components(separatedBy: "\"").filter { $0.hasPrefix("tap ") && (Int64($0.split(separator: " ").last ?? "") ?? 0) >= since }
     }
 
-    /// What the page made of a tap on 繼續, from mobile-diag's "tap <type> <label> <t>" lines at or
-    /// after `since`: a click; a press that never became one (ceo 2026-12-01: release run 46522137398,
-    /// pointerdowns on 繼續 and no click, on a runner short of memory); or no tap at all.
+    /// What the page made of a tap on 繼續 (or 開始: startTaken), from mobile-diag's "tap <type> <label> <t>"
+    /// lines at or after `since`: a click; a press that never became one (ceo 2026-12-01: release run
+    /// 46522137398, pointerdowns on 繼續 and no click, on a runner short of memory); or no tap at all.
     private enum TapSeen {
-        case click(String)
+        case click(String, String)
         case pressOnly(String)
         case none(String)
 
         /// What it was, for the log and the findings.
         var said: String {
             switch self {
-            case let .click(seen): return "the page got a click on 繼續 (\(seen))"
+            case let .click(button, seen): return "the page got a click on \(button) (\(seen))"
             case let .pressOnly(seen): return "the tap never became a click on the page (\(seen))"
             case let .none(seen): return "the tap never reached the page (\(seen))"
             }
@@ -695,12 +695,12 @@ final class SmokeUITests: XCTestCase {
         }
     }
 
-    private func tapSeen(_ label: String, since: Int64) -> TapSeen {
+    private func tapSeen(_ label: String, since: Int64, on button: String = "繼續") -> TapSeen {
         let taps = pageTaps(label, since: since)
         let seen = taps.isEmpty ? "no tap at all" : taps.joined(separator: ", ")
-        let on = taps.filter { $0.contains("繼續") }
+        let on = taps.filter { $0.contains(button) }
         let time = { (type: String) -> Int64? in on.first { $0.hasPrefix("tap \(type) ") }.flatMap { Int64($0.split(separator: " ").last ?? "") } }
-        if time("click") != nil { return .click(seen) }
+        if time("click") != nil { return .click(button, seen) }
         if let down = time("pointerdown") {
             let up = time("pointerup").map { "up \($0 - down) ms after down" } ?? "no pointerup"
             let cancel = time("pointercancel").map { ", pointercancel \($0 - down) ms after down" } ?? ", no pointercancel"
@@ -738,6 +738,40 @@ final class SmokeUITests: XCTestCase {
             findings.append("\(tag): second tap: \(second.said) and the game did not go on")
         } else if !first.clicked {
             findings.append("\(tag): two taps on 繼續, neither a click: \(first.said); then \(second.said) (at \(t2))")
+        }
+        return 2
+    }
+
+    /// After a tap on 開始: the start screen's buttons go at once (main.ts: 開始's click starts newGame,
+    /// whose loadingShow hides them before anything loads), so 開始 still on screen 20 s on is a tap the
+    /// page did not take (ceo 2026-12-09: runs 46426892107 and 48259369990 tapped 開始 and kept the start
+    /// screen for 10 minutes, 開始 on their last screenshots). Told as 繼續's (tapResume): mobile-diag's
+    /// "tap" lines on 開始, and a screenshot; then one more tap while 開始 is still there, never quietly.
+    /// Judged the same way: a click on 開始 and the start screen staying, either tap, a finding (ours);
+    /// a first tap that never reached the page or never became a click and the second taking, a
+    /// warning only (the simulator's); both taps so, a finding. Returns the taps made.
+    @discardableResult
+    private func startTaken(_ start: XCUIElement, tappedAt t: Int64) -> Int {
+        if goesOn(start, within: 20) { return 1 }
+        let first = tapSeen(diagLine("開始 did nothing"), since: t - 500, on: "開始")
+        shot("start-did-nothing")
+        log("tapped 開始, still on the start screen after 20 s; \(first.said)")
+        if first.clicked { findings.append("開始: \(first.said) and the start screen stayed") }
+        guard start.exists && start.isHittable else {
+            log("開始 gone before a second tap: the first one went in late")
+            return 1
+        }
+        let t2 = epochMs()
+        start.tap()
+        let again = goesOn(start, within: 20)
+        let second = tapSeen(diagLine("開始 again"), since: t2 - 500, on: "開始")
+        log("tapped 開始 again: \(again ? "the start screen went" : "still on the start screen") (2 taps); \(second.said)")
+        if again {
+            if !first.clicked { log("WARNING: first tap on 開始: \(first.said); the second took (at \(t))") }
+        } else if second.clicked {
+            findings.append("開始: second tap: \(second.said) and the start screen stayed")
+        } else if !first.clicked {
+            findings.append("two taps on 開始, neither a click: \(first.said); then \(second.said) (at \(t2))")
         }
         return 2
     }
@@ -852,10 +886,13 @@ final class SmokeUITests: XCTestCase {
 
         // 2. A game: 開局提示 (D-044) pauses it until 知道了. How long the game took to open (ceo
         // 2026-12-02: 開始 to 開局提示, which comes once the game is drawn with its art, and to the
-        // first game time read), logged now and again at the end.
+        // first game time read), logged now and again at the end. Both from the first tap on 開始;
+        // a second one (startTaken) is said on the line.
+        let startAt = epochMs()
         start.tap()
         let tapped = Date()
         log("tapped 開始")
+        let startTaps = startTaken(start, tappedAt: startAt)
         let ok = app.buttons["知道了"].firstMatch
         var hintAfter = -1.0
         if waitLong(ok, timeout: 240) {
@@ -865,6 +902,11 @@ final class SmokeUITests: XCTestCase {
             log(String(format: "closed 開局提示 (it came %.1f s after 開始)", hintAfter))
         } else {
             log("no 開局提示 within 240 s")
+            // What was on screen then (ceo 2026-12-09): the page's diag line (its errors, first error,
+            // prev and now logs), a screenshot, and whether 開始 is still there.
+            _ = diagLine("no 開局提示")
+            shot("no-town-hint")
+            log("開始 \(start.exists ? "still on the start screen" : "not on screen")")
         }
         var clockAfter = -1.0
         let clockBy = Date().addingTimeInterval(60)
@@ -878,6 +920,7 @@ final class SmokeUITests: XCTestCase {
         }
         waiting -= 1
         let openedIn = String(format: "the game opened: 開局提示 %.1f s, the game time first read %.1f s after 開始 (-1: never)", hintAfter, clockAfter)
+            + (startTaps > 1 ? ", \(startTaps) taps on 開始" : "")
         log(openedIn)
 
         // 3a. Away and back, not killed (D-163, the background save): the page's live log says
