@@ -611,7 +611,7 @@ export class Game implements GestureHost {
 
   /**
    * Until the battlefield has settled (settle.ts): the paused snapshot drawn, 地面快取's picture taken at this camera
-   * and in use, and SETTLE_FRAMES frames in a row less than SETTLE_FRAME_MS apart; or SETTLE_MAX_MS, on a timer (no frame
+   * and in use, and SETTLE_FRAMES frames in a row, each like the others and under SETTLE_GAP_MS apart; or SETTLE_MAX_MS, on a timer (no frame
    * may come for a second at a time on a slow page, none while it is hidden); or the game gone. `hintSettle` says which.
    */
   settle(maxMs = SETTLE_MAX_MS): Promise<void> {

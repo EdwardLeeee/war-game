@@ -7,10 +7,15 @@
 
 /** The longest 載入中 waits for it (ceo 2026-12-10); then the hint opens as it did. */
 export const SETTLE_MAX_MS = 3000;
-/** Frames this close together are cheap ones (ms, from one frame's end-of-render to the next's). */
-export const SETTLE_FRAME_MS = 50;
-/** This many such frames in a row, each with the game paused and the ground's picture in use. */
+/**
+ * Settled: SETTLE_FRAMES frames in a row, each with the screen as it will stay, their gaps (one frame's end-of-render to
+ * the next's) all under SETTLE_GAP_MS and the longest at most SETTLE_SPREAD times the shortest: the frames cost what
+ * they will cost from now on, whatever the device (ceo 2026-12-10: not under 50 ms, which a slow phone never reaches and
+ * would pay the whole SETTLE_MAX_MS for on every start; Chromium in a container drew a frame every 150–300 ms).
+ */
 export const SETTLE_FRAMES = 3;
+export const SETTLE_GAP_MS = 250;
+export const SETTLE_SPREAD = 1.25;
 
 /** How the wait ended: settled, at SETTLE_MAX_MS, or the game gone first; its time, frames and 地面快取's pictures. */
 export interface Settled {
@@ -20,24 +25,23 @@ export interface Settled {
   taken: number;
 }
 
-/** The frames' streak: `frame` for each, with whether the screen is as it will stay; true once settled. */
+/** The frames' run: `frame` for each, with whether the screen is as it will stay; true once settled. */
 export class SettleWatch {
   private last = -1;
-  private streak = 0;
-  private readonly frameMs: number;
-  private readonly need: number;
+  /** The gaps before the frames of the run now (still ones, under SETTLE_GAP_MS), the last SETTLE_FRAMES. */
+  private run: number[] = [];
   frames = 0;
-
-  constructor(frameMs = SETTLE_FRAME_MS, need = SETTLE_FRAMES) {
-    this.frameMs = frameMs;
-    this.need = need;
-  }
 
   frame(now: number, still: boolean): boolean {
     this.frames++;
     const gap = this.last < 0 ? Number.POSITIVE_INFINITY : now - this.last;
     this.last = now;
-    this.streak = still && gap < this.frameMs ? this.streak + 1 : 0;
-    return this.streak >= this.need;
+    if (!still || !(gap < SETTLE_GAP_MS)) {
+      this.run = [];
+      return false;
+    }
+    this.run.push(gap);
+    if (this.run.length > SETTLE_FRAMES) this.run.shift();
+    return this.run.length === SETTLE_FRAMES && Math.max(...this.run) <= SETTLE_SPREAD * Math.min(...this.run);
   }
 }
