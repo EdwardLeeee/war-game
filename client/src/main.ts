@@ -7,6 +7,7 @@ import "./ui/r6.css";
 import "./ui/stats/stats.css";
 import { type Application, type Texture, VERSION } from "pixi.js";
 import { Game } from "./game/game.ts";
+import type { Settled } from "./game/settle.ts";
 import type { HudLifecycle } from "./ui/hud/hud.ts";
 import { type GameHook, gameHook } from "./game/test-hook.ts";
 import { MockPort } from "./mock/mock-port.ts";
@@ -77,6 +78,8 @@ export interface ProtoHook {
   tutorial: () => TutorState | null;
   /** Waits that ran over their limit and were let go (the save's writes, save.ts): what, the last 10, for the tests and 走一遍's line. */
   slow: string[];
+  /** How the last game's wait for its battlefield to settle before 開局提示 ended (game/settle.ts), for the tests and mobile-diag. */
+  hintSettle?: Settled | null;
   /** This page among the ones opened since the app (the tab) opened, from 1; what of the save's the one before left under way. */
   page: PageNo;
 }
@@ -698,6 +701,20 @@ async function newGame(scenario: ScenarioName = "standard", measure = false, var
     watch.on("清掉上一局的存檔");
     await saveStore.clear();
   }
+  // 開局提示 (D-044): once per game, here at its start (重來 is a new game; 繼續這局 is not),
+  // unless the player chose 不再提示 (正式介面's 設定 turns it back on). Not in 新手教學 (R25).
+  const hinting = !tutorial && !measure && params.hint && !loadTownHintOff();
+  if (hinting && game === g && !load.stopped) {
+    // Under 載入中, the game paused, until the battlefield's first frames are drawn (game/settle.ts, ceo 2026-12-10):
+    // the hint then comes over a page that takes its 知道了 at once. Within 準備地圖's limit, as a step of its own.
+    watch.on("畫面穩定");
+    g.holdForHint();
+    await g.settle();
+    hook.hintSettle = g.hintSettle;
+    // For the app's diag line too (mobile-diag reads the page, not the test hook): how it ended, its time, its frames.
+    const st = g.hintSettle;
+    if (st !== null) document.documentElement.dataset.hintSettle = `${st.reason} ${st.ms} ms, ${st.frames} frames, 地面快取 ${st.taken}`;
+  }
   watch.done();
   if (game !== g || load.stopped) return;
   loadingDone();
@@ -708,9 +725,8 @@ async function newGame(scenario: ScenarioName = "standard", measure = false, var
     tutor = new Tutor(g, $("hud"), { leave: () => endTutorial("start"), finish: (next) => endTutorial(next) });
     return;
   }
-  // 開局提示 (D-044): once per game, here at its start (重來 is a new game; 繼續這局 is not),
-  // unless the player chose 不再提示 (正式介面's 設定 turns it back on).
-  if (!measure && params.hint && !loadTownHintOff()) g.showTownHint();
+  // In the frame 載入中 went in (same task): no frame between them.
+  if (hinting) g.showTownHint();
   if (measure) {
     g.focusBattle();
     g.lab.show();
