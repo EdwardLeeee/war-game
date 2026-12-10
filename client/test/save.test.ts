@@ -420,11 +420,16 @@ test("沒回的時候記在等什麼：資料庫還沒打開、在等讀取或�
   const s2 = new SaveStore(Promise.resolve(stuck), opts(new EndedGames(new MemoryStorage())));
   await wait(0);
   const r2 = s2.load();
-  await wait(0);
+  // Until its request is out, on microtasks only: no timer before the clear starts, which a busy runner could stretch
+  // past the read's limit (#653's check, run 48589549112, stretched a wait(0) past 10 ms).
+  for (let i = 0; i < 100 && held.length === 0; i++) await Promise.resolve();
+  assert.equal(held.length, 1);
   assert.equal(await s2.clear(), "late");
   await wait(15);
   assert.equal(s2.busy(), "讀取、寫入");
-  assert.deepEqual(notes, ["clear late: 在等寫入，讀取也還沒回", "read late: 在等讀取，寫入也還沒回"]);
+  // Which of the two is noted first is not the point (a runner held up past both limits may note either first): each
+  // says what was out when its own limit passed, the same either way.
+  assert.deepEqual([...notes].sort(), ["clear late: 在等寫入，讀取也還沒回", "read late: 在等讀取，寫入也還沒回"].sort());
   assert.equal(await s2.save(saved({ tick: 1800 })), false);
   assert.deepEqual(notes.slice(2), ["save late: 排在前一個寫入後面，它在等寫入"]);
   for (const f of held.splice(0)) f();
