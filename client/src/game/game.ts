@@ -30,6 +30,7 @@ import { CURSOR_KINDS, cursorFor, type CursorKind } from "../input/cursor.ts";
 import { attachViewScroll, ViewScroll } from "../input/view-scroll.ts";
 import { attachHotkeys, type HotKey } from "../input/hotkeys.ts";
 import { EventTicks } from "./event-ticks.ts";
+import { SETTLE_MAX_MS, type Settled, SettleWatch } from "./settle.ts";
 import { enemyTooClose, type GroupOrder, oneCluster, REFORM_CLEAR_CELLS, reformCell, reformFacing, reformMode, type Spot } from "./reform.ts";
 import { type CheckResult, loadExpected, runCheck } from "../lab/determinism.ts";
 import { type Culture, cultureOf, SIEGE_ATLASES } from "../art/spec.ts";
@@ -551,6 +552,7 @@ export class Game implements GestureHost {
 
   /** End this game: stop its Worker and take its drawing, listeners and interface away. */
   destroy(): void {
+    this.settleEnd?.();
     this.lab.stopMeasuring();
     this.port.onmessage = null;
     this.port.terminate();
@@ -570,14 +572,20 @@ export class Game implements GestureHost {
    * and goes on when it closes.
    */
   showTownHint(): void {
+    // Held under 載入中 (holdForHint): paused then, so whether it was before is what holdForHint saw.
+    const held = this.hintWasPaused !== null;
+    const wasPaused = this.hintWasPaused ?? this.paused;
+    this.hintWasPaused = null;
     const view = this.view;
-    if (view === null) return;
-    const home = view.map.spawns.find((s) => s.player === view.me);
-    const hint = home === undefined ? null : hintTown(view.townsNow(), home, view.me);
+    const home = view?.map.spawns.find((s) => s.player === view.me);
+    const hint = view === null || home === undefined ? null : hintTown(view.townsNow(), home, view.me);
     // A random map with no town explored yet (D-074): the hint all the same, without a town to point at.
-    if (home === undefined || (hint === null && !view.randomMap)) return;
+    if (view === null || home === undefined || (hint === null && !view.randomMap)) {
+      // No hint after all: the game held for it goes on.
+      if (held && !wasPaused) this.resume();
+      return;
+    }
     const town = hint?.town ?? null;
-    const wasPaused = this.paused;
     this.pause();
     this.hud.openTownHint(
       // Directions as the camera shows the map (D-132).
@@ -590,6 +598,43 @@ export class Game implements GestureHost {
         if (!wasPaused) this.resume();
       },
     );
+  }
+
+  /**
+   * 開局提示 under 載入中 (settle.ts, ceo 2026-12-10): the game paused now, before the wait for the battlefield to settle;
+   * showTownHint after it resumes it on 知道了 unless it was paused before.
+   */
+  holdForHint(): void {
+    this.hintWasPaused = this.paused;
+    this.pause();
+  }
+
+  /**
+   * Until the battlefield has settled (settle.ts): the paused snapshot drawn, 地面快取's picture taken at this camera
+   * and in use, and SETTLE_FRAMES frames in a row, each like the others and under SETTLE_GAP_MS apart; or SETTLE_MAX_MS, on a timer (no frame
+   * may come for a second at a time on a slow page, none while it is hidden); or the game gone. `hintSettle` says which.
+   */
+  settle(maxMs = SETTLE_MAX_MS): Promise<void> {
+    const t0 = performance.now();
+    const watch = new SettleWatch();
+    return new Promise((resolve) => {
+      const look = (): void => {
+        const still = this.view?.header?.[H.paused] === 1 && this.renderer?.groundSettled === true;
+        if (watch.frame(performance.now(), still)) end("settled");
+      };
+      const end = (reason: Settled["reason"]): void => {
+        if (this.settleEnd === null) return;
+        this.settleEnd = null;
+        window.clearTimeout(cap);
+        this.app.ticker.remove(look);
+        this.hintSettle = { reason, ms: Math.round(performance.now() - t0), frames: watch.frames, taken: this.renderer?.groundCacheState.taken ?? 0 };
+        resolve();
+      };
+      this.settleEnd = () => end("gone");
+      const cap = window.setTimeout(() => end("cap"), maxMs);
+      // After the frame's own drawing and Pixi's render (LOW, -25): what this frame showed.
+      this.app.ticker.add(look, undefined, -30);
+    });
   }
 
   /** 開局提示's state, for the test hook. */
@@ -684,6 +729,12 @@ export class Game implements GestureHost {
   autoPopulationFull = false;
   /** The population cap at its ceiling (towns' share included), as last seen: no house adds to it. */
   populationAtCeiling = false;
+  /** 開局提示 held for under 載入中 (holdForHint): whether the game was paused before; null when not held. */
+  private hintWasPaused: boolean | null = null;
+  /** The settle wait under way (settle), to end it if the game goes first. */
+  private settleEnd: (() => void) | null = null;
+  /** How 開局提示's wait ended (settle.ts), for the test hook and 走一遍's and mobile-diag's lines; null before one. */
+  hintSettle: Settled | null = null;
   /** Each tick's events handled once (a pause sends the last tick's again: event-ticks.ts). */
   private readonly eventTicks = new EventTicks();
   /** The simulation's refusals, the last 20 (the tests: 走一遍 notes them on a step that failed). */

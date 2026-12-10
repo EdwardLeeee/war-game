@@ -1519,6 +1519,11 @@ export class WorldRenderer {
     return this.groundDraw !== null;
   }
 
+  /** 開局提示's wait (game/settle.ts): the land's picture taken at this camera and in use, or none to take (no 寫實地面, 地面快取 off). */
+  get groundSettled(): boolean {
+    return !this.groundShown || !this.groundCache.on || this.groundCache.shown;
+  }
+
   /** 寫實地面 drawn now (loaded and not turned off). */
   private get groundShown(): boolean {
     return this.groundDraw !== null && this.groundDraw.mesh.visible;
