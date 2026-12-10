@@ -161,7 +161,7 @@
   //   "app-away <t>"      the app's willResignActive event (SceneDelegate, #590)
 //   "clock <event> <s> <t>"   the HUD's game time in seconds as app-away, hidden or pagehide came
 //   "tap <type> <label> <t>"  a pointerdown, pointerup, pointercancel or click while 繼續 is on screen, or on 開始 or 知道了
-  //   "dialog <title> <t>" / "dialog shut <t>"   the HUD's dialog opened (or replaced), or closed
+  //   "dialog <title> <t>" / "dialog shut <t>"   the HUD's dialog with a 知道了 opened, and what came after it
   //   "pause <t>" / "resume <t>"   Capacitor's (scene didEnterBackground / willEnterForeground)
   //   "hidden <t>" / "visible <t>" / "pagehide <t>" / "blur <t>" / "focus <t>"
   //   "start <tick> <t>", "saved <tick> <t>"   the kept game's tick, watched for 20 s from a leave
@@ -257,15 +257,19 @@
   }
   // The HUD's dialog (hud.ts openDialog: one div.dialog, hidden when shut, aria-label its title):
   // whether a tap on 知道了 closed it, or another dialog came in its place (the smoke test's
-  // tapTaken). Only its hidden and aria-label changes, so a quiet observer.
+  // tapTaken). Only dialogs with a 知道了, and what came after one (ceo 2026-12-10: the menus and
+  // panels 走一遍 opens filled the 32 lines kept for taps, leaves and saves). Read once the change's
+  // task is done, so the dialog's buttons are in.
   let dialogSaid = "";
+  let okSaid = false;
   new MutationObserver((changes) => {
-    for (const c of changes) {
-      const d = c.target;
+    for (const d of new Set(changes.map((c) => c.target))) {
       if (!(d instanceof HTMLElement) || !d.classList.contains("dialog")) continue;
+      const ok = !d.hidden && [...d.querySelectorAll("button")].some((b) => tapLabel(b) === "知道了");
       const now = d.hidden ? "dialog shut" : `dialog ${(d.getAttribute("aria-label") ?? "?").replace(/\s+/g, "")}`;
-      if (now === dialogSaid) continue;
+      if (now === dialogSaid || !(ok || okSaid)) continue;
       dialogSaid = now;
+      okSaid = ok;
       record(`${now} ${Date.now()}`);
     }
   }).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ["hidden", "aria-label"] });
