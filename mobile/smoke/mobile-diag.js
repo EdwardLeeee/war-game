@@ -160,7 +160,8 @@
   // each with Date.now() (the simulator shares the Mac's clock with the XCUITest):
   //   "app-away <t>"      the app's willResignActive event (SceneDelegate, #590)
 //   "clock <event> <s> <t>"   the HUD's game time in seconds as app-away, hidden or pagehide came
-//   "tap <type> <label> <t>"  a pointerdown, pointerup, pointercancel or click while 繼續 is on screen, or on 開始
+//   "tap <type> <label> <t>"  a pointerdown, pointerup, pointercancel or click while 繼續 is on screen, or on 開始 or 知道了
+  //   "dialog <title> <t>" / "dialog shut <t>"   the HUD's dialog with a 知道了 opened, and what came after it
   //   "pause <t>" / "resume <t>"   Capacitor's (scene didEnterBackground / willEnterForeground)
   //   "hidden <t>" / "visible <t>" / "pagehide <t>" / "blur <t>" / "focus <t>"
   //   "start <tick> <t>", "saved <tick> <t>"   the kept game's tick, watched for 20 s from a leave
@@ -244,12 +245,34 @@
   // And on 開始 itself (ceo 2026-12-09: runs 46426892107 and 48259369990 tapped 開始 and the start
   // screen stayed for 10 minutes: did the page get that tap?). Only taps on that button: the
   // start screen's other buttons (難度, 地圖; 按鈕不動 taps them) would fill the log.
+  // And on 知道了 (ceo 2026-12-10: walk-full run 48349503741's tap on 開局提示's 知道了 was a
+  // pointerdown and a pointercancel, no click, and the hint stayed): logged then only because the
+  // paused HUD's 繼續 was on screen. Its dialogs come one at a time, so the log stays short.
   const onStart = (target) => target instanceof Element && target.closest("#start-game") !== null;
+  const onOk = (target) => tapLabel(target) === "知道了";
   for (const type of ["pointerdown", "pointerup", "pointercancel", "click"]) {
     addEventListener(type, (e) => {
-      if (resumeShown() || onStart(e.target)) record(`tap ${type} ${tapLabel(e.target)} ${Date.now()}`);
+      if (resumeShown() || onStart(e.target) || onOk(e.target)) record(`tap ${type} ${tapLabel(e.target)} ${Date.now()}`);
     }, true);
   }
+  // The HUD's dialog (hud.ts openDialog: one div.dialog, hidden when shut, aria-label its title):
+  // whether a tap on 知道了 closed it, or another dialog came in its place (the smoke test's
+  // tapTaken). Only dialogs with a 知道了, and what came after one (ceo 2026-12-10: the menus and
+  // panels 走一遍 opens filled the 32 lines kept for taps, leaves and saves). Read once the change's
+  // task is done, so the dialog's buttons are in.
+  let dialogSaid = "";
+  let okSaid = false;
+  new MutationObserver((changes) => {
+    for (const d of new Set(changes.map((c) => c.target))) {
+      if (!(d instanceof HTMLElement) || !d.classList.contains("dialog")) continue;
+      const ok = !d.hidden && [...d.querySelectorAll("button")].some((b) => tapLabel(b) === "知道了");
+      const now = d.hidden ? "dialog shut" : `dialog ${(d.getAttribute("aria-label") ?? "?").replace(/\s+/g, "")}`;
+      if (now === dialogSaid || !(ok || okSaid)) continue;
+      dialogSaid = now;
+      okSaid = ok;
+      record(`${now} ${Date.now()}`);
+    }
+  }).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ["hidden", "aria-label"] });
   document.addEventListener("pause", () => void leaving("pause"));
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") leave("hidden");
