@@ -230,8 +230,7 @@ final class SmokeUITests: XCTestCase {
             let ok = app.buttons["知道了"].firstMatch
             if ok.exists && ok.isHittable {
                 shot("dialog-\(Int(Date().timeIntervalSince(t0)))s")
-                tapAgain(ok, "知道了")
-                log("closed a 知道了 dialog")
+                closeOk(ok, "a 知道了 dialog")
             }
             if let s = gameSeconds() {
                 if s != last {
@@ -672,7 +671,7 @@ final class SmokeUITests: XCTestCase {
         label.components(separatedBy: "\"").filter { $0.hasPrefix("tap ") && (Int64($0.split(separator: " ").last ?? "") ?? 0) >= since }
     }
 
-    /// What the page made of a tap on 繼續 (or 開始: startTaken), from mobile-diag's "tap <type> <label> <t>"
+    /// What the page made of a tap on 繼續 (or 開始, 知道了: tapTaken), from mobile-diag's "tap <type> <label> <t>"
     /// lines at or after `since`: a click; a press that never became one (ceo 2026-12-01: release run
     /// 46522137398, pointerdowns on 繼續 and no click, on a runner short of memory); or no tap at all.
     private enum TapSeen {
@@ -742,38 +741,82 @@ final class SmokeUITests: XCTestCase {
         return 2
     }
 
-    /// After a tap on 開始: the start screen's buttons go at once (main.ts: 開始's click starts newGame,
-    /// whose loadingShow hides them before anything loads), so 開始 still on screen 20 s on is a tap the
-    /// page did not take (ceo 2026-12-09: runs 46426892107 and 48259369990 tapped 開始 and kept the start
-    /// screen for 10 minutes, 開始 on their last screenshots). Told as 繼續's (tapResume): mobile-diag's
-    /// "tap" lines on 開始, and a screenshot; then one more tap while 開始 is still there, never quietly.
-    /// Judged the same way: a click on 開始 and the start screen staying, either tap, a finding (ours);
-    /// a first tap that never reached the page or never became a click and the second taking, a
-    /// warning only (the simulator's); both taps so, a finding. Returns the taps made.
+    /// `gone` true within `seconds` (checked every 0.5 s).
+    private func went(_ gone: () -> Bool, within seconds: Double) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        repeat {
+            if gone() { return true }
+            usleep(500_000)
+        } while Date() < end
+        return false
+    }
+
+    /// mobile-diag's "dialog <title> <t>" / "dialog shut <t>" lines at or after `since`, joined; nil
+    /// when none: the HUD's dialog closed or another came in its place after the tap.
+    private func dialogChanged(_ label: String, since: Int64) -> String? {
+        let lines = label.components(separatedBy: "\"").filter { $0.hasPrefix("dialog ") && (Int64($0.split(separator: " ").last ?? "") ?? 0) >= since }
+        return lines.isEmpty ? nil : lines.joined(separator: ", ")
+    }
+
+    /// After a tap on a button that goes once the page takes it: 開始 (main.ts: its click starts newGame,
+    /// whose loadingShow hides the start screen's buttons before anything loads; ceo 2026-12-09: runs
+    /// 46426892107 and 48259369990 tapped 開始 and kept the start screen for 10 minutes) and 知道了
+    /// (hud.ts: its click closes the dialog; closeOk). Still there `seconds` on is a tap the page did
+    /// not take: told as 繼續's (tapResume), mobile-diag's "tap" lines on it and a screenshot; then one
+    /// more tap while it is still there, never quietly. Judged the same way: a click on it and `place`
+    /// staying, either tap, a finding (ours); a first tap that never reached the page or never became
+    /// a click and the second taking, a warning only (the simulator's); both taps so, a finding.
+    /// `replaced`: from the diag line and the tap's time, what came in its place (another dialog), nil
+    /// if nothing: then the tap took. Returns the taps made.
     @discardableResult
-    private func startTaken(_ start: XCUIElement, tappedAt t: Int64) -> Int {
-        if goesOn(start, within: 20) { return 1 }
-        let first = tapSeen(diagLine("開始 did nothing"), since: t - 500, on: "開始")
-        shot("start-did-nothing")
-        log("tapped 開始, still on the start screen after 20 s; \(first.said)")
-        if first.clicked { findings.append("開始: \(first.said) and the start screen stayed") }
-        guard start.exists && start.isHittable else {
-            log("開始 gone before a second tap: the first one went in late")
+    private func tapTaken(_ e: XCUIElement, _ name: String, tappedAt t: Int64, within seconds: Double, place: String, shotName: String,
+                          gone: () -> Bool, replaced: ((String, Int64) -> String?)? = nil) -> Int {
+        if went(gone, within: seconds) { return 1 }
+        let label = diagLine("\(name) did nothing")
+        if let r = replaced?(label, t) {
+            log("tapped \(name): \(place) went, another in its place (\(r))")
+            return 1
+        }
+        let first = tapSeen(label, since: t - 500, on: name)
+        shot("\(shotName)-did-nothing")
+        log("tapped \(name), \(place) still there after \(Int(seconds)) s; \(first.said)")
+        if first.clicked { findings.append("\(name): \(first.said) and \(place) stayed") }
+        guard !gone() else {
+            log("\(name) gone before a second tap: the first one went in late")
             return 1
         }
         let t2 = epochMs()
-        start.tap()
-        let again = goesOn(start, within: 20)
-        let second = tapSeen(diagLine("開始 again"), since: t2 - 500, on: "開始")
-        log("tapped 開始 again: \(again ? "the start screen went" : "still on the start screen") (2 taps); \(second.said)")
-        if again {
-            if !first.clicked { log("WARNING: first tap on 開始: \(first.said); the second took (at \(t))") }
+        e.tap()
+        let again = went(gone, within: seconds)
+        let label2 = diagLine("\(name) again")
+        let other = again ? nil : replaced?(label2, t2)
+        let second = tapSeen(label2, since: t2 - 500, on: name)
+        let took = again || other != nil
+        log("tapped \(name) again: \(place) \(took ? "went" : "still there")\(other.map { ", another in its place (\($0))" } ?? "") (2 taps); \(second.said)")
+        if took {
+            if !first.clicked { log("WARNING: first tap on \(name): \(first.said); the second took (at \(t))") }
         } else if second.clicked {
-            findings.append("開始: second tap: \(second.said) and the start screen stayed")
+            findings.append("\(name): second tap: \(second.said) and \(place) stayed")
         } else if !first.clicked {
-            findings.append("two taps on 開始, neither a click: \(first.said); then \(second.said) (at \(t2))")
+            findings.append("two taps on \(name), neither a click: \(first.said); then \(second.said) (at \(t2))")
         }
         return 2
+    }
+
+    /// Taps 知道了 and logs "closed <what>" only once its dialog is gone (ceo 2026-12-10: walk-full run
+    /// 48349503741 logged "closed 開局提示" after a first tap the page got as a pointerdown and a
+    /// pointercancel, no click; its dialog-51s screenshot still shows the hint, closed by the 知道了
+    /// loop's tap at 53.4 s). Gone: 知道了 no longer there within 10 s, or mobile-diag's "dialog" lines
+    /// saying it closed or another dialog came. Judged as 開始's (tapTaken). Returns the taps made.
+    @discardableResult
+    private func closeOk(_ ok: XCUIElement, _ what: String, _ more: String = "") -> Int {
+        let t = epochMs()
+        tapAgain(ok, "知道了")
+        let taps = tapTaken(ok, "知道了", tappedAt: t, within: 10, place: "the 知道了 dialog", shotName: "ok",
+                            gone: { !ok.exists }, replaced: { self.dialogChanged($0, since: $1) })
+        let shut = !ok.exists || dialogChanged(diagLine("\(what) closed?"), since: t) != nil
+        log("\(shut ? "closed" : "did not close") \(what)\(more)" + (taps > 1 ? ", \(taps) taps on 知道了" : ""))
+        return taps
     }
 
     /// The background save (#590's app-away, #596; ceo 2026-11-30, run by smoke.sh after the rest).
@@ -798,7 +841,7 @@ final class SmokeUITests: XCTestCase {
         start.tap()
         log("tapped 開始")
         let ok = app.buttons["知道了"].firstMatch
-        if waitLong(ok, timeout: 240) { tapAgain(ok, "知道了") }
+        if waitLong(ok, timeout: 240) { closeOk(ok, "開局提示") }
         let early = waitForGameTime(70, timeout: 300)
         if early < 70 { throw stop("the game time never passed 1:10 (last seen \(early) s)") }
 
@@ -887,19 +930,24 @@ final class SmokeUITests: XCTestCase {
         // 2. A game: 開局提示 (D-044) pauses it until 知道了. How long the game took to open (ceo
         // 2026-12-02: 開始 to 開局提示, which comes once the game is drawn with its art, and to the
         // first game time read), logged now and again at the end. Both from the first tap on 開始;
-        // a second one (startTaken) is said on the line.
+        // a second one (tapTaken) is said on the line.
         let startAt = epochMs()
         start.tap()
         let tapped = Date()
         log("tapped 開始")
-        let startTaps = startTaken(start, tappedAt: startAt)
+        let startTaps = tapTaken(start, "開始", tappedAt: startAt, within: 20, place: "the start screen", shotName: "start",
+                                 gone: { !(start.exists && start.isHittable) })
         let ok = app.buttons["知道了"].firstMatch
         var hintAfter = -1.0
         if waitLong(ok, timeout: 240) {
             hintAfter = Date().timeIntervalSince(tapped)
+            // What was on screen as 知道了 was found (ceo 2026-12-10: run 48349503741's 02-town-hint
+            // shows 載入中 over the game; a first tap then may be the test's, not the page's).
+            let hittable = ok.isHittable
+            let loading = first(.staticText, "label CONTAINS %@", "載入中").exists
             shot("02-town-hint")
-            tapAgain(ok, "知道了")
-            log(String(format: "closed 開局提示 (it came %.1f s after 開始)", hintAfter))
+            closeOk(ok, "開局提示", String(format: " (it came %.1f s after 開始; as found: 知道了 %@, 載入中 %@)", hintAfter,
+                                         hittable ? "hittable" : "not hittable", loading ? "on screen" : "not on screen"))
         } else {
             log("no 開局提示 within 240 s")
             // What was on screen then (ceo 2026-12-09): the page's diag line (its errors, first error,
